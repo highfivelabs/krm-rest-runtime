@@ -28,6 +28,12 @@ otherwise
 
 The essentials, in case you can't read it:
 
+- Start every piece of work in a new git worktree inside
+  this repository: `git worktree add .worktrees/hfl-142 -b feat/hfl-142-<slug>
+  origin/main` (`.worktrees/` is gitignored). Never make or
+  switch branches in a repo's own checkout, which stays on `main`. When its PR
+  merges, remove the worktree and its local branch; GitHub deletes the
+  remote branch. In the workspace, `bin/sweep-merged` clears leftovers.
 - Claim the Linear issue in coord before you edit (`coord claim HFL-n`), and
   put its key in the branch name and PR title.
 - Open pull requests as drafts. Mark one ready only when it's finished and
