@@ -21,12 +21,14 @@ concurrency:
 
 jobs:
   krm:
-    uses: highfivelabs/krm-ci/.github/workflows/krm-ci.yml@be81e851d513167fd0dae655e8f15583131edd10 # v1.2.1
+    uses: highfivelabs/krm-ci/.github/workflows/krm-ci.yml@cedf3c291c910bbd7049e40878ffeab2541ce28e # v1.2.7
     permissions:
       contents: read
+      statuses: read
     with:
-      ci-ref: be81e851d513167fd0dae655e8f15583131edd10
+      ci-ref: cedf3c291c910bbd7049e40878ffeab2541ce28e
       setup-command: ""
+      lint-setup-command: ""
       check-command: "hack/ci.sh"
       e2e-command: ""
       free-disk: false
@@ -34,3 +36,6 @@ jobs:
       sibling-repo: ""
       sibling-ref: ""
       licenses-packages: "./..."
+      govulncheck-packages: "./..."
+      test-shards: 1
+      trust-offload-status: true
