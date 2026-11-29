@@ -21,12 +21,12 @@ concurrency:
 
 jobs:
   krm:
-    uses: highfivelabs/krm-ci/.github/workflows/krm-ci.yml@e0fe0541b6c18919068ca65d4b80575cf7fd7176 # v1.2.8
+    uses: highfivelabs/krm-ci/.github/workflows/krm-ci.yml@6ab558aa65bcbb8ee9a39e9613b017b9081d4017 # v1.2.9
     permissions:
       contents: read
       statuses: read
     with:
-      ci-ref: e0fe0541b6c18919068ca65d4b80575cf7fd7176
+      ci-ref: 6ab558aa65bcbb8ee9a39e9613b017b9081d4017
       setup-command: ""
       lint-setup-command: ""
       check-command: "hack/ci.sh"
