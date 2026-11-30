@@ -21,12 +21,15 @@ concurrency:
 
 jobs:
   krm:
-    uses: highfivelabs/krm-ci/.github/workflows/krm-security.yml@8225505d35c29157e71a8a4cb6f57e8966c95867 # v1.3.0
+    uses: highfivelabs/krm-ci/.github/workflows/krm-security.yml@bdd024bc077cbdccecbe27d50a8970d082ba3103 # v1.5.0
     permissions:
       contents: read
       id-token: write
       security-events: write
     with:
-      ci-ref: 8225505d35c29157e71a8a4cb6f57e8966c95867
+      ci-ref: bdd024bc077cbdccecbe27d50a8970d082ba3103
       setup-command: ""
       govulncheck-packages: "./..."
+      codeql-build: ""
+      codeql-outside: ""
+      free-disk: false
