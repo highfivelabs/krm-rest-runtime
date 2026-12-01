@@ -252,7 +252,7 @@ func (g *guardedDialer) DialContext(ctx context.Context, network, address string
 func checkDial(address string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrEndpointPolicy, address, err)
+		return fmt.Errorf("%w: %s: %w", ErrEndpointPolicy, address, err)
 	}
 	a, err := netip.ParseAddr(host)
 	if err != nil {

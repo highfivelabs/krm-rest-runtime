@@ -227,7 +227,7 @@ func TestPublicChecksAddressAtDial(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/x", nil)
 		resp, err := hc.Do(req)
 		if err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		}
 		return err
 	}
