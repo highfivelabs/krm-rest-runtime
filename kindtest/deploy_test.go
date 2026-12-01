@@ -15,7 +15,7 @@ func TestValidDeployConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(problems, "\n")
-	for _, want := range []string{"want exactly [create get update]", "no memory limit", "divisor must be 1"} {
+	for _, want := range []string{"nothing beyond [create get update]", "no memory limit", "divisor must be 1"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("bad config: no problem %q in:\n%s", want, got)
 		}

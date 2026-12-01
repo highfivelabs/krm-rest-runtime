@@ -17,15 +17,16 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// SecretVerbs are the only verbs a manager's ClusterRole grants on
-// Secrets: it reads each by name (a Connection's secretRef, a spec's
-// secretRefs) and writes the one an object's writeSecretRef names. It
-// never lists or watches them (manager.Main does not cache Secrets).
+// SecretVerbs are the only verbs a manager's ClusterRole may grant on
+// Secrets: get, as it reads each by name (a Connection's secretRef, a
+// spec's secretRefs), and create and update where a kind writes the
+// Secret an object's writeSecretRef names. It never lists or watches them
+// (manager.Main does not cache Secrets).
 var SecretVerbs = []string{"create", "get", "update"}
 
 // ValidDeployConfig checks a vendor repository's install manifests in dir
-// (the repository root): config/rbac/rbac.yaml grants exactly SecretVerbs
-// on Secrets, and config/manager/manager.yaml's manager container has a
+// (the repository root): config/rbac/rbac.yaml grants get on Secrets and
+// nothing beyond SecretVerbs, and config/manager/manager.yaml's manager container has a
 // memory limit and GOMEMLIMIT set from it.
 func ValidDeployConfig(t *testing.T, dir string) {
 	t.Helper()
@@ -58,10 +59,14 @@ func DeployConfigProblems(dir string) ([]string, error) {
 				continue
 			}
 			granted = true
-			verbs := slices.Clone(rule.Verbs)
-			slices.Sort(verbs)
-			if !slices.Equal(verbs, SecretVerbs) {
-				problems = append(problems, fmt.Sprintf("rbac.yaml: ClusterRole %s grants %v on secrets; want exactly %v (Secrets are read by name, never listed or watched)", role.Name, rule.Verbs, SecretVerbs))
+			var extra []string
+			for _, verb := range rule.Verbs {
+				if !slices.Contains(SecretVerbs, verb) {
+					extra = append(extra, verb)
+				}
+			}
+			if len(extra) > 0 || !slices.Contains(rule.Verbs, "get") {
+				problems = append(problems, fmt.Sprintf("rbac.yaml: ClusterRole %s grants %v on secrets; want get, and nothing beyond %v (Secrets are read by name, never listed or watched)", role.Name, rule.Verbs, SecretVerbs))
 			}
 		}
 		if !granted {

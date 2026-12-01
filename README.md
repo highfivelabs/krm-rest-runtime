@@ -1019,9 +1019,9 @@ path parameter whose value is `.` or `..`.
 
 The manager reads Secrets by name, in the namespace of the object that
 names them, from the API server: it never caches, lists or watches them.
-Its ClusterRole needs `get`, `create` and `update` on Secrets, no more
-(`create` and `update` for `writeSecretRef`), which
-`kindtest.ValidDeployConfig` checks in a vendor repository's
+Its ClusterRole needs `get` on Secrets, and `create` and `update` where a
+kind has `writeSecretRef`, no more, which `kindtest.ValidDeployConfig`
+checks in a vendor repository's
 `config/rbac/rbac.yaml`, with `GOMEMLIMIT` set from the manager
 container's memory limit in `config/manager/manager.yaml`.
 
