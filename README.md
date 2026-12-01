@@ -30,7 +30,7 @@ and this module does the rest.
 | `kindtest` | `EveryKind` (every kind through create, update, drift repair and delete on the fake), `Live` (the same against the real API, docs/live.md), `Replay` (the same against a live run's recorded answers: no network, no credentials, docs/live.md "Replay"), `Rehearse` (the same for every kind against the fake, recorded to `hack/fake/cassettes` with `KRM_FAKE_RECORD=1` and replayed in every `go test`: a request and response example of every kind, docs/live.md "Rehearsal"), `ValidCRDs` (the API server's own CRD validation) `ValidExamples` (every kind's sample and live spec against its CRD schema, as the API server checks an object), `ValidExampleFiles` (every example file against the CRDs, then made and deleted on the fake, a parent first) and `RunManifest` (any manifest through the controllers on the fake, as the MCP server's `plan_on_fake`) |
 | `cassette` | Records a live run's calls and plays them back, strictly in order, for `Replay` |
 | `crdcheck` | An object checked against a CRD's schema as the API server does on create; used by `ValidExamples` and the MCP server's `validate_manifest` |
-| `manager` | `Main`: the vendor's manager, `--groups` to run only some API groups |
+| `manager` | `Main`: the vendor's manager, `--groups` to run only some API groups, `--endpoints` and the request bounds ("Manager flags" below) |
 | `mcpserver` | `Main`: the vendor's kinds served to agents over MCP (stdio). See "For agents" below. |
 
 ## For agents (MCP)
@@ -973,6 +973,57 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   - `krm.hfl.dev/deletion-policy: abandon` leaves the resource when the
     object is deleted: the finalizer goes, no delete is sent. Anything
     else, or none, deletes it.
+
+## Manager flags
+
+`manager.Main` takes, beside controller-runtime's usual flags:
+
+| Flag | Default | What |
+| --- | --- | --- |
+| `--groups` | all | comma-separated API groups to run controllers for |
+| `--endpoints` | `any` | the endpoint policy: which hosts a Connection may reach (below) |
+| `--max-response-bytes` | `4194304` (4 MiB) | the largest API response body read; a larger one fails the request |
+| `--request-timeout` | `60s` | each API request's deadline, reading its answer included |
+
+`--endpoints=any` reaches whatever a Connection's `spec.baseURL` names, over
+http or https, through the environment's proxy (`HTTPS_PROXY`), following
+redirects: a cluster's own services too, such as a Vault at
+`http://vault.vault.svc:8200`. Use it where the manager serves one
+organization.
+
+`--endpoints=public` is for a manager many tenants share, as in a hosted
+cluster:
+
+- https only;
+- only public addresses: the dialer refuses loopback, private (RFC 1918,
+  IPv6 ULA), link-local, shared (100.64.0.0/10), unspecified, multicast
+  and reserved addresses, and IPv6 forms that carry one (IPv4-mapped,
+  NAT64, 6to4). The address is checked as it is dialed, after the name
+  resolves, so what is checked is what is connected to;
+- no proxy;
+- a redirect is followed only to the same host;
+- where the vendor names its API hosts (`rest.Vendor.AllowedHosts`: a host,
+  or `*.example.com` for any name under it), only those. A vendor customers
+  run themselves (Vault, GitLab, GitHub Enterprise Server, Grafana) names
+  none, and reaches any public https host.
+
+A request the policy refuses fails with `endpoint policy: ...` in the
+object's Ready condition, and is tried again at the next resync. A vendor's
+own calls outside `rest.Client` (an OAuth token exchange in `AuthorizeE`)
+use `rest.HTTPClient(vendor, rest.DefaultPolicy)` and `rest.CheckURL`, so
+they keep to the same policy.
+
+Whatever the policy, a condition's message holds at most 1 KiB of an
+error's text (`reconciler.MaxStatusMessage`), and `rest.Expand` refuses a
+path parameter whose value is `.` or `..`.
+
+The manager reads Secrets by name, in the namespace of the object that
+names them, from the API server: it never caches, lists or watches them.
+Its ClusterRole needs `get` on Secrets, and `create` and `update` where a
+kind has `writeSecretRef`, no more, which `kindtest.ValidDeployConfig`
+checks in a vendor repository's
+`config/rbac/rbac.yaml`, with `GOMEMLIMIT` set from the manager
+container's memory limit in `config/manager/manager.yaml`.
 
 ## What the tests prove
 

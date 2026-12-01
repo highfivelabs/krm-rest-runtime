@@ -5,6 +5,7 @@ package reconciler_test
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -15,9 +16,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/highfivelabs/krm-rest-runtime/descriptor"
 	apifake "github.com/highfivelabs/krm-rest-runtime/fake"
@@ -163,4 +166,101 @@ func TestSecretRefsDotted(t *testing.T) {
 	if ad["data"] != `{"API_KEY":"k"}` || ad["kind"] != "PlaintextProvider" {
 		t.Fatalf("auth_data = %v", ad)
 	}
+}
+
+// Secrets are read by name, in the namespace of the object that names them,
+// and only so: the Connection's secretRef, spec.secretRefs and
+// writeSecretRef never reach a Secret in another namespace, and nothing
+// lists or watches Secrets.
+func TestSecretsReadByNameInOwnNamespace(t *testing.T) {
+	f, err := descriptor.Parse([]byte(apiKeys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(apifake.New(f))
+	defer srv.Close()
+	k := &f.Kinds[0]
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(f.ConnectionGVK(), meta.RESTScopeNamespace)
+	mapper.Add(k.GVK(), meta.RESTScopeNamespace)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	// The Secrets the objects in "a" name are only in "b".
+	elsewhere := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "b", Name: "creds"}, Data: map[string][]byte{"token": []byte("t"), "extra": []byte("x")}}
+	conn := &unstructured.Unstructured{}
+	conn.SetGroupVersionKind(f.ConnectionGVK())
+	conn.SetNamespace("a")
+	conn.SetName("default")
+	_ = unstructured.SetNestedField(conn.Object, srv.URL, "spec", "baseURL")
+	_ = unstructured.SetNestedField(conn.Object, "creds", "spec", "secretRef", "name")
+	o := &unstructured.Unstructured{}
+	o.SetGroupVersionKind(k.GVK())
+	o.SetNamespace("a")
+	o.SetName("k")
+	o.SetUID("uid-k")
+	o.Object["spec"] = map[string]any{"desc": "d", "writeSecretRef": map[string]any{"name": "out"},
+		"secretRefs": map[string]any{"extra": map[string]any{"name": "creds", "key": "extra"}}}
+	var calls []string
+	c := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).WithObjects(elsewhere, conn, o).WithStatusSubresource(o).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					calls = append(calls, "get "+key.String())
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				calls = append(calls, fmt.Sprintf("list %T", list))
+				return c.List(ctx, list, opts...)
+			},
+			Watch: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) (watch.Interface, error) {
+				calls = append(calls, fmt.Sprintf("watch %T", list))
+				return c.Watch(ctx, list, opts...)
+			},
+		}).Build()
+	rec := &reconciler.Reconciler{Client: c, Kind: k, Vendor: &rest.Vendor{Name: "example", CredentialKeys: []string{"token"}},
+		Connection: f.ConnectionGVK(), Kinds: reconciler.KindsByName(f)}
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "a", Name: "k"}}
+	_, _ = rec.Reconcile(ctx, req)
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(k.GVK())
+	_ = c.Get(ctx, client.ObjectKey{Namespace: "a", Name: "k"}, got)
+	if reconcilerReady(got) {
+		t.Fatal("Ready with a Secret from another namespace")
+	}
+
+	// Once "a" has its own Secret, it is that one that is read.
+	mine := elsewhere.DeepCopy()
+	mine.Namespace, mine.ResourceVersion = "a", ""
+	if err := c.Create(ctx, mine); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rec.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(ctx, client.ObjectKey{Namespace: "a", Name: "k"}, got)
+	if !reconcilerReady(got) {
+		t.Fatalf("not Ready: %v", got.Object["status"])
+	}
+	for _, call := range calls {
+		if !strings.HasPrefix(call, "get a/") {
+			t.Errorf("a Secret call outside the object's namespace, or not by name: %s", call)
+		}
+	}
+	if len(calls) == 0 {
+		t.Error("no Secret read")
+	}
+}
+
+func reconcilerReady(o *unstructured.Unstructured) bool {
+	conds, _, _ := unstructured.NestedSlice(o.Object, "status", "conditions")
+	for _, c := range conds {
+		m, _ := c.(map[string]any)
+		if m["type"] == "Ready" {
+			return m["status"] == "True"
+		}
+	}
+	return false
 }

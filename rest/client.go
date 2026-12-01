@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 )
 
 // Vendor is what differs between APIs, apart from the descriptors.
@@ -60,6 +59,12 @@ type Vendor struct {
 	// https://host/api/graphql). A base URL that does not end so keeps its
 	// path: https://api.github.com and /graphql.
 	RESTPath string
+	// AllowedHosts are the vendor's API hosts: a host name, or
+	// "*.example.com" for any name under example.com. Under the
+	// EndpointsPublic policy a request to any other host is refused; none
+	// named allows any public host (a vendor customers run themselves,
+	// such as Vault). Under EndpointsAny they are not consulted.
+	AllowedHosts []string
 }
 
 // MissingKeys names what a Connection's Secret (data, by key) lacks: ""
@@ -117,9 +122,12 @@ type Client struct {
 	BaseURL string
 	Creds   map[string]string
 	HTTP    *http.Client
+	// Policy bounds every request: the hosts it may reach, the size of an
+	// answer, the time it may take.
+	Policy Policy
 }
 
-// New returns a client; baseURL may be empty.
+// New returns a client; baseURL may be empty. It keeps to DefaultPolicy.
 func New(v *Vendor, baseURL string, creds map[string]string) *Client {
 	if baseURL == "" && v.BaseURL != nil {
 		baseURL = v.BaseURL(creds)
@@ -127,7 +135,8 @@ func New(v *Vendor, baseURL string, creds map[string]string) *Client {
 	if baseURL == "" {
 		baseURL = v.DefaultBaseURL
 	}
-	return &Client{Vendor: v, BaseURL: strings.TrimRight(baseURL, "/"), Creds: creds, HTTP: &http.Client{Timeout: 60 * time.Second}}
+	p := DefaultPolicy
+	return &Client{Vendor: v, BaseURL: strings.TrimRight(baseURL, "/"), Creds: creds, HTTP: HTTPClient(v, p), Policy: p}
 }
 
 // Do sends body (nil for none) and decodes a JSON response (nil for an empty one).
@@ -226,8 +235,13 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 		rd = bytes.NewReader(b)
 		contentType = "application/json"
 	}
+	ctx, cancel := context.WithTimeout(ctx, c.Policy.Timeout())
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := CheckURL(c.Vendor, c.Policy, req.URL); err != nil {
 		return nil, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
@@ -254,9 +268,13 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	max := c.Policy.MaxResponse()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
 		return nil, nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, nil, fmt.Errorf("%s %s: %w: more than %d bytes", method, path, ErrResponseTooLarge, max)
 	}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		return nil, nil, ErrNotFound
@@ -303,6 +321,12 @@ func Expand(path string, values map[string]string) (string, error) {
 			missing = append(missing, name)
 			return m
 		}
+		if !keep && (v == "." || v == "..") {
+			// Not a name: escaping leaves it as it is, and it would point
+			// somewhere else.
+			bad = append(bad, name)
+			return m
+		}
 		if keep {
 			segs := strings.Split(v, "/")
 			for i, s := range segs {
@@ -321,7 +345,7 @@ func Expand(path string, values map[string]string) (string, error) {
 		return "", fmt.Errorf("%s: no value for %s", path, strings.Join(missing, ", "))
 	}
 	if len(bad) > 0 {
-		return "", fmt.Errorf("%s: %s has an empty, . or .. segment", path, strings.Join(bad, ", "))
+		return "", fmt.Errorf("%s: %s is . or .., or has an empty, . or .. segment", path, strings.Join(bad, ", "))
 	}
 	return out, nil
 }
