@@ -19,6 +19,11 @@ func TestExpandKeepsSlashes(t *testing.T) {
 		{"/git/refs/heads/{+branch}", "a//b", "", true},
 		{"/git/refs/heads/{+branch}", "a/./b", "", true},
 		{"/git/refs/heads/{+branch}", "", "", true},
+		{"/repos/{branch}/hooks", ".", "", true},
+		{"/repos/{branch}/hooks", "..", "", true},
+		{"/repos/{branch}/hooks", "...", "/repos/.../hooks", false},
+		{"/repos/{branch}/hooks", "../x", "/repos/..%2Fx/hooks", false},
+		{"/repos/{branch}/hooks", ".x", "/repos/.x/hooks", false},
 	} {
 		got, err := Expand(c.path, map[string]string{"branch": c.branch})
 		if (err != nil) != c.fails || got != c.want {

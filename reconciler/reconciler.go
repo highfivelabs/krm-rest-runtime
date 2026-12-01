@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1267,14 +1268,31 @@ func (r *Reconciler) fail(ctx context.Context, obj *unstructured.Unstructured, r
 	return r.failResult(cause)
 }
 
+// MaxStatusMessage is the most of an error's text a condition's message
+// holds; the rest is cut, so that what an API answered stays a short note.
+var MaxStatusMessage = 1024
+
+// StatusMessage is msg cut to MaxStatusMessage bytes, on a character
+// boundary, with an ellipsis where it was cut.
+func StatusMessage(msg string) string {
+	if len(msg) <= MaxStatusMessage {
+		return msg
+	}
+	cut := MaxStatusMessage
+	for cut > 0 && !utf8.RuneStart(msg[cut]) {
+		cut--
+	}
+	return msg[:cut] + "…"
+}
+
 // failResult is when to try again after cause: an error the API calls the
-// caller's (a 4xx but 429, or a GraphQL answer's errors) at the next
-// resync, as retrying will not help until the spec changes; any other now,
-// with backoff.
+// caller's (a 4xx but 429, a GraphQL answer's errors, or a request the
+// endpoint policy refuses) at the next resync, as retrying will not help
+// until the spec changes; any other now, with backoff.
 func (r *Reconciler) failResult(cause error) (ctrl.Result, error) {
 	var apiErr *rest.APIError
 	var gqlErr *rest.GraphQLError
-	if errors.As(cause, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 429 || errors.As(cause, &gqlErr) {
+	if errors.As(cause, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 429 || errors.As(cause, &gqlErr) || errors.Is(cause, rest.ErrEndpointPolicy) {
 		return ctrl.Result{RequeueAfter: Resync}, nil
 	}
 	return ctrl.Result{}, cause
@@ -1313,7 +1331,7 @@ func (r *Reconciler) writeStatus(ctx context.Context, obj *unstructured.Unstruct
 
 func condition(t string, s metav1.ConditionStatus, reason, msg string) map[string]any {
 	return map[string]any{
-		"type": t, "status": string(s), "reason": reason, "message": msg,
+		"type": t, "status": string(s), "reason": reason, "message": StatusMessage(msg),
 		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
 	}
 }
