@@ -32,13 +32,13 @@ jobs:
         github.event_name == 'pull_request_target' ||
         (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
       )
-    uses: highfivelabs/krm-ci/.github/workflows/krm-review.yml@8225505d35c29157e71a8a4cb6f57e8966c95867 # v1.3.0
+    uses: highfivelabs/krm-ci/.github/workflows/krm-review.yml@bdd024bc077cbdccecbe27d50a8970d082ba3103 # v1.5.0
     permissions:
       contents: read
       pull-requests: write
       statuses: write
     with:
-      ci-ref: 8225505d35c29157e71a8a4cb6f57e8966c95867
+      ci-ref: bdd024bc077cbdccecbe27d50a8970d082ba3103
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
