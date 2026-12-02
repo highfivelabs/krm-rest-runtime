@@ -426,16 +426,26 @@ func redactQuery(q string, keep *keeper) string {
 		if err != nil {
 			dv = v
 		}
+		// A credential by its shape where a name would be: text that only
+		// reads as a form ("<token>=", a token that ends in base64's
+		// padding) has it there.
+		name := k
+		if dk, err := url.QueryUnescape(k); err == nil && !keep.keeps(dk) {
+			if out := redactText(dk, keep); out != dk {
+				name = out
+				parts[i] = name + "=" + v
+			}
+		}
 		if keep.keeps(dv) {
 			continue
 		}
 		switch {
 		case secretName(k) && looksSecret(k, dv), nameHas(k, queryNames) && len(dv) >= minScrub, shaped(dv):
 			keep.took(dv)
-			parts[i] = k + "=" + Redacted
+			parts[i] = name + "=" + Redacted
 		default:
 			if out := redactText(dv, keep); out != dv {
-				parts[i] = k + "=" + out
+				parts[i] = name + "=" + out
 			}
 		}
 	}

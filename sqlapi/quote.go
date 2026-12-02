@@ -230,11 +230,13 @@ func Expression(v string) (string, error) {
 	if strings.TrimSpace(v) == "" {
 		return "", fmt.Errorf("expression is empty")
 	}
+	// Anywhere, a string constant included: no other type takes one.
+	if strings.ContainsRune(v, 0) {
+		return "", fmt.Errorf("expression holds a NUL")
+	}
 	depth := 0
 	for i := 0; i < len(v); i++ {
 		switch c := v[i]; c {
-		case 0:
-			return "", fmt.Errorf("expression holds a NUL")
 		case '\'':
 			j := i + 1
 			for ; j < len(v); j++ {

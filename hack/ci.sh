@@ -10,7 +10,8 @@
 #   hack/ci.sh --report   run them and print a Markdown proof for the PR
 #
 # -tags live is only vetted, and only the runtime's own live tests (against
-# an httptest fake on 127.0.0.1) run with it.
+# an httptest fake on 127.0.0.1) run with it. Tests run under the race
+# detector, and every fuzz target runs for FUZZTIME (10s; hack/fuzz.sh).
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,8 +44,9 @@ step "gofmt" bash -c 'out=$(gofmt -l .); [[ -z $out ]] || { echo "$out"; exit 1;
 step "go build ./..." go build ./...
 step "go vet ./..." go vet ./...
 step "go vet -tags live ./..." go vet -tags live ./...
-step "go test ./..." go test -count=1 ./...
-step "go test -tags live ./kindtest/" go test -count=1 -tags live ./kindtest/
+step "go test -race ./..." go test -count=1 -race ./...
+step "go test -race -tags live ./kindtest/" go test -count=1 -race -tags live ./kindtest/
+step "fuzz (${FUZZTIME:-10s} a target)" hack/fuzz.sh
 step "python3 gen/examples_test.py" python3 gen/examples_test.py
 step "python3 gen/coverage_test.py" python3 gen/coverage_test.py
 

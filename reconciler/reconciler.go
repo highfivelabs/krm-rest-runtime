@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"sort"
 	"strings"
@@ -45,6 +46,19 @@ import (
 
 // Resync is how often a Ready object is read again to catch drift.
 var Resync = 10 * time.Minute
+
+// ResyncJitter is how much later than Resync, at most, as a part of it, an
+// object is read again: objects made together (a manager's start reads
+// them all) then spread out rather than come back together every Resync.
+var ResyncJitter = 0.1
+
+// resyncAfter is Resync and its jitter.
+func resyncAfter() time.Duration {
+	if j := time.Duration(float64(Resync) * ResyncJitter); j > 0 {
+		return Resync + rand.N(j)
+	}
+	return Resync
+}
 
 // NotFoundRecheck is the total time the reconciler polls with backoff to
 // read a CRUD object again when a read finds nothing, before treating it as
@@ -299,7 +313,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{RequeueAfter: rotationRequeue(obj, r.clock())}, nil
 	}
-	return ctrl.Result{RequeueAfter: Resync}, r.ready(ctx, obj, params, observed, action, hash)
+	return ctrl.Result{RequeueAfter: resyncAfter()}, r.ready(ctx, obj, params, observed, action, hash)
 }
 
 // sync creates, updates or leaves the resource, and returns what the API
@@ -1285,11 +1299,18 @@ func StatusMessage(msg string) string {
 	return msg[:cut] + "…"
 }
 
-// failResult is when to try again after cause: an error the API calls the
-// caller's (a 4xx but 429, a GraphQL answer's errors, or a request the
-// endpoint policy refuses) at the next resync, as retrying will not help
-// until the spec changes; any other now, with backoff.
+// failResult is when to try again after cause: a request the vendor
+// refused for its rate, or that was held back for it (a
+// *rest.RateLimitedError), when the vendor says, and a little after, so
+// that the objects waiting do not all come back at once; an error the API
+// calls the caller's (another 4xx, a GraphQL answer's errors, or a request
+// the endpoint policy refuses) at the next resync, as retrying will not
+// help until the spec changes; any other now, with backoff.
 func (r *Reconciler) failResult(cause error) (ctrl.Result, error) {
+	var limited *rest.RateLimitedError
+	if errors.As(cause, &limited) {
+		return ctrl.Result{RequeueAfter: limited.RetryAfter + time.Second + rand.N(limited.RetryAfter/10+time.Second)}, nil
+	}
 	var apiErr *rest.APIError
 	var gqlErr *rest.GraphQLError
 	if errors.As(cause, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 429 || errors.As(cause, &gqlErr) || errors.Is(cause, rest.ErrEndpointPolicy) {

@@ -1,0 +1,69 @@
+# Changelog
+
+Every change to krm-rest-runtime is listed here, in the
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) layout, and the
+versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 a
+minor version may change what a vendor repository has to do; such a change
+is listed under **Changed**, with what to do.
+
+A pull request adds its change under `## [Unreleased]`. To release, a pull
+request turns that section into `## [X.Y.Z] - YYYY-MM-DD` and opens a new,
+empty `## [Unreleased]` above it. A vendor repository then requires that
+version in its `go.mod`, in place of a pseudo-version of a commit.
+
+Versions v0.1.0 to v0.19.1 were tagged before the repository's history was
+rewritten for its public release. Their tags are gone from the repository,
+but the Go module proxy still serves them, from commits that are not in
+this history, so no version at or below v0.19.1 is used again: the first
+release from this file is v0.20.0. What changed before this file began is
+in the pull requests (#1 to #34).
+
+## [Unreleased]
+
+### Added
+
+- Rate limits, kept per vendor account (a base URL and its credentials)
+  across every controller. A 429, a 503 or 403 with `Retry-After`, or a
+  rate-limit header that says none are left, pauses the account for as long
+  as the vendor says: no request is sent to it until then. The request
+  fails with a `*rest.RateLimitedError`, and the reconciler requeues the
+  object for when the pause ends, in place of retrying with backoff
+  (HFL-994).
+- `--api-qps` and `--api-burst`: a token bucket for each account's
+  requests, 10 a second and 20 at once unless the vendor names its own rate
+  in the new `rest.Vendor.RateLimit` (HFL-994).
+- `--allowed-hosts`: the only hosts a Connection may reach, under either
+  endpoint policy (`rest.Policy.AllowedHosts`) (HFL-994).
+- Fuzz targets for path expansion, pagination links, rate-limit headers,
+  SQL values and names, and redaction, with `hack/fuzz.sh` to run them.
+  `hack/ci.sh` runs each for 10 seconds, and the tests under the race
+  detector (HFL-994).
+- This changelog (HFL-994).
+
+### Changed
+
+- `--endpoints=any` no longer reaches anything at all. Under either policy
+  the client now refuses a link-local or cloud metadata address
+  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, `168.63.129.16`,
+  `100.100.100.200`), an unspecified, multicast or broadcast address, a URL
+  that is not http or https or that carries a user or password, http to a
+  public address, a redirect to another host or port, and a redirect from
+  https to http. A vendor's own client (`rest.HTTPClient`) is bound the
+  same way. Nothing to do, unless a Connection relied on one of these: an
+  API that answers with a redirect to another host now fails with
+  `endpoint policy: a redirect from ... to another host` (HFL-994).
+- A Ready object is read again every 10 minutes and up to a minute more
+  (`reconciler.ResyncJitter`), not every 10 minutes exactly (HFL-994).
+- The manager limits each account to 10 requests a second by default.
+  `--api-qps=-1` is the behavior of before (HFL-994).
+
+### Fixed
+
+- `sqlapi.Expression` refused a NUL only outside a string constant, a
+  quoted identifier or a `$$` string; it now refuses one anywhere, as every
+  other SQL type does. Found by `FuzzValue` (HFL-994).
+- Redaction left a credential of a known shape in text that reads as a
+  form with the credential where a name would be (`<token>=`: a token that
+  ends in base64's padding). Found by `FuzzRedactToken` (HFL-994).
+- An endpoint-policy error no longer shows a token written as the user of
+  a base URL (`https://token@host`) (HFL-994).

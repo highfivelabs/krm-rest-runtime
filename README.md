@@ -25,12 +25,12 @@ and this module does the rest.
 | `gen/tfschema.py` | A vendor's `hack/gen/terraform-schema.json`: the Terraform provider's own schema (`terraform providers schema -json`, at the version `terraform-gaps.json` pins) of the gap types no kind covers, the drafts' fields: facts only, no descriptions (the provider is MPL-2.0). Run it when that version moves or a gap loses its kind, and commit the result |
 | `descriptor` | The `types.yaml` format and its checks |
 | `reconciler` | One generic controller, on unstructured objects: create, read back, repair drift every 10 minutes, delete with a finalizer |
-| `rest` | The HTTP client: JSON, vendor auth, 404 as `ErrNotFound` |
+| `rest` | The HTTP client: JSON, vendor auth, 404 as `ErrNotFound`, the endpoint policy, and each account's request rate ("Manager flags" below) |
 | `fake` | An in-memory API built from the same descriptors, for tests |
 | `kindtest` | `EveryKind` (every kind through create, update, drift repair and delete on the fake), `Live` (the same against the real API, docs/live.md), `Replay` (the same against a live run's recorded answers: no network, no credentials, docs/live.md "Replay"), `Rehearse` (the same for every kind against the fake, recorded to `hack/fake/cassettes` with `KRM_FAKE_RECORD=1` and replayed in every `go test`: a request and response example of every kind, docs/live.md "Rehearsal"), `ValidCRDs` (the API server's own CRD validation) `ValidExamples` (every kind's sample and live spec against its CRD schema, as the API server checks an object), `ValidExampleFiles` (every example file against the CRDs, then made and deleted on the fake, a parent first) and `RunManifest` (any manifest through the controllers on the fake, as the MCP server's `plan_on_fake`) |
 | `cassette` | Records a live run's calls and plays them back, strictly in order, for `Replay` |
 | `crdcheck` | An object checked against a CRD's schema as the API server does on create; used by `ValidExamples` and the MCP server's `validate_manifest` |
-| `manager` | `Main`: the vendor's manager, `--groups` to run only some API groups, `--endpoints` and the request bounds ("Manager flags" below) |
+| `manager` | `Main`: the vendor's manager, `--groups` to run only some API groups, `--endpoints`, `--allowed-hosts`, the request bounds and the request rate ("Manager flags" below) |
 | `mcpserver` | `Main`: the vendor's kinds served to agents over MCP (stdio). See "For agents" below. |
 
 ## For agents (MCP)
@@ -982,14 +982,41 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 | --- | --- | --- |
 | `--groups` | all | comma-separated API groups to run controllers for |
 | `--endpoints` | `any` | the endpoint policy: which hosts a Connection may reach (below) |
+| `--allowed-hosts` | none | the only hosts a Connection may reach, comma-separated: a name, or `*.example.com` for any name under it (below) |
+| `--api-qps` | `0` | requests a second to one vendor account, across all controllers. `0`: the vendor's own rate (`rest.Vendor.RateLimit`), else 10. Negative: no limit ("Rate limits" below) |
+| `--api-burst` | `0` | requests to one vendor account at once. `0`: the vendor's own, else 20 |
 | `--max-response-bytes` | `4194304` (4 MiB) | the largest API response body read; a larger one fails the request |
 | `--request-timeout` | `60s` | each API request's deadline, reading its answer included |
 
-`--endpoints=any` reaches whatever a Connection's `spec.baseURL` names, over
-http or https, through the environment's proxy (`HTTPS_PROXY`), following
-redirects: a cluster's own services too, such as a Vault at
-`http://vault.vault.svc:8200`. Use it where the manager serves one
-organization.
+`--endpoints=any` reaches the host a Connection's `spec.baseURL` names, over
+http or https, through the environment's proxy (`HTTPS_PROXY`): a cluster's
+own services too, such as a Vault at `http://vault.vault.svc:8200`. Use it
+where the manager serves one organization. It is bounded all the same:
+
+- only `http` and `https` URLs, with no user or password in them;
+- never a link-local address (`169.254.0.0/16`, `fe80::/10`: where clouds
+  serve instance metadata and its credentials), another cloud's metadata or
+  platform address (`fd00:ec2::/32`, `168.63.129.16`, `100.100.100.200`),
+  nor an unspecified, multicast or broadcast one, in any form an address is
+  written in (`rest.Reachable`). As under `public`, the address is checked
+  as it is dialed, after the name resolves. Loopback and private addresses
+  are reached;
+- `http` only to an address that is not public: a request that would carry
+  credentials unencrypted to a public address is refused;
+- a redirect is followed only to the same host and port, and never from
+  https to http. net/http drops `Authorization` and `Cookie` when a
+  redirect leaves the host, but not a vendor's own credential header
+  (`X-Auth-Key`, `DD-API-KEY`, `PRIVATE-TOKEN`, `X-Vault-Token`).
+
+Through a proxy, the address dialed and checked is the proxy's: what the
+proxy reaches is the proxy's to bound.
+
+`--allowed-hosts` narrows either policy to the hosts the deployer names:
+`--allowed-hosts=vault.vault.svc,*.corp.example` lets a Connection name
+those and no other. Under `public` they take the place of the vendor's own
+list. It is the setting for a manager that serves one organization and
+talks to hosts it runs itself: `any` so that private addresses are reached,
+and the hosts named so that a Connection cannot name another.
 
 `--endpoints=public` is for a manager many tenants share, as in a hosted
 cluster:
@@ -1001,7 +1028,6 @@ cluster:
   NAT64, 6to4). The address is checked as it is dialed, after the name
   resolves, so what is checked is what is connected to;
 - no proxy;
-- a redirect is followed only to the same host;
 - where the vendor names its API hosts (`rest.Vendor.AllowedHosts`: a host,
   or `*.example.com` for any name under it), only those. A vendor customers
   run themselves (Vault, GitLab, GitHub Enterprise Server, Grafana) names
@@ -1025,6 +1051,40 @@ checks in a vendor repository's
 `config/rbac/rbac.yaml`, with `GOMEMLIMIT` set from the manager
 container's memory limit in `config/manager/manager.yaml`.
 
+### Rate limits
+
+A vendor counts requests against an account, not against a kind or an
+object, so the runtime counts them the same way: per base URL and
+credentials, across every controller in the manager (`rest/ratelimit.go`).
+
+- **A token bucket** spreads an account's requests out: `--api-qps` a
+  second, `--api-burst` at once. A vendor repository names its API's own
+  rate in `rest.Vendor.RateLimit`; the default is 10 and 20. A request waits
+  for its turn, up to 30 seconds (`rest.MaxThrottleWait`); past that it is
+  not sent, and the object is tried again when its turn would come. The
+  library itself sets no rate (`rest.Policy.QPS` 0): tests and the fake run
+  unbounded.
+- **A pause** holds the whole account when the vendor says to wait: a 429,
+  a 503 or 403 with `Retry-After`, a 403 whose `X-RateLimit-Remaining` is 0
+  (GitHub), or a good answer that says none are left. It lasts as long as
+  `Retry-After` says (seconds or a date), else until `X-RateLimit-Reset` or
+  `RateLimit-Reset` (seconds from now, or a Unix time), else 5 seconds,
+  doubled for each 429 in a row up to 5 minutes; never longer than an hour
+  (`rest.MaxRateLimitPause`). Until it ends no request to that account is
+  sent, by any controller: one that comes up within 30 seconds of the end
+  waits for it, and any other is not sent.
+
+Either way the request fails with a `*rest.RateLimitedError`, the object's
+Ready condition says `rate limited: retry in 42s`, and the reconciler
+requeues it for then, plus up to a tenth more so that the objects waiting
+do not all come back at once. A vendor's limit that is per endpoint
+(Datadog's) pauses the whole account for that endpoint's reset: a few
+seconds lost, rather than a table of every vendor's buckets kept.
+
+Objects are read again every 10 minutes and up to a minute more
+(`reconciler.ResyncJitter`), so that the objects a manager's start read
+together drift apart instead of returning together every resync.
+
 ## What the tests prove
 
 `EveryKind` proves the descriptors and the reconciler agree with each
@@ -1033,6 +1093,18 @@ does. It does not prove the vendor's API answers that way: every generated
 kind starts with readiness `fake` and stays there until it has run against
 the real API. A draft (readiness `draft`, "Draft kinds") is proven by
 nothing but its CRD's validity: the tests skip it.
+
+`hack/ci.sh` runs the tests under the race detector, and then every fuzz
+target for 10 seconds each (`hack/fuzz.sh`; `FUZZTIME=10m hack/fuzz.sh
+./sqlapi` for longer). The fuzz targets hold what must be true of any spec
+value at all: a path parameter never leaves the template's path or the
+Connection's host (`rest.FuzzExpand`), a list's next page is followed only
+on the Connection's base URL, a SQL value is one whole value that closes
+every quote it opens (`sqlapi.FuzzValue`, read by a scanner written apart
+from the package's), and a credential of a known shape is in nothing
+redaction returns (`cassette.FuzzRedactToken`). An input that fails is
+written to the package's `testdata/fuzz/`; commit it with the fix, and
+every `go test` runs it from then on.
 
 ## Live tests
 
