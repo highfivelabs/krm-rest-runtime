@@ -265,35 +265,47 @@ func (a *account) pause(t time.Time, wait time.Duration) time.Duration {
 // Unix seconds (GitHub's, Okta's): a number past a billion is a time.
 func rateLimitHeaders(h http.Header, t time.Time) (wait time.Duration, spent bool) {
 	for _, name := range []string{"X-RateLimit-Remaining", "RateLimit-Remaining"} {
-		if v := strings.TrimSpace(h.Get(name)); v != "" {
-			if n, err := strconv.ParseFloat(v, 64); err == nil && n <= 0 {
-				spent = true
-			}
+		if n, ok := headerNumber(h, name); ok && n == 0 {
+			spent = true
 		}
 	}
-	if v := strings.TrimSpace(h.Get("Retry-After")); v != "" {
-		if n, err := strconv.ParseFloat(v, 64); err == nil && n >= 0 {
-			return seconds(n), spent
-		}
-		if at, err := http.ParseTime(v); err == nil {
-			return max(at.Sub(t), 0), spent
-		}
+	if n, ok := headerNumber(h, "Retry-After"); ok {
+		return seconds(n), spent
+	}
+	if at, err := http.ParseTime(strings.TrimSpace(h.Get("Retry-After"))); err == nil {
+		return max(at.Sub(t), 0), spent
 	}
 	if !spent {
 		return 0, false
 	}
 	for _, name := range []string{"X-RateLimit-Reset", "RateLimit-Reset"} {
-		v := strings.TrimSpace(h.Get(name))
-		n, err := strconv.ParseFloat(v, 64)
-		if v == "" || err != nil || n < 0 {
+		n, ok := headerNumber(h, name)
+		if !ok {
 			continue
 		}
 		if n > 1e9 {
-			return max(time.Unix(int64(n), 0).Sub(t), 0), true
+			// A time: how far off it is, worked out in seconds so that no
+			// number a header holds is too large for the clock.
+			n = max(n-float64(t.Unix()), 0)
 		}
 		return seconds(n), true
 	}
 	return 0, true
+}
+
+// headerNumber is a header's value as a number that is not negative: not
+// one that is no number at all (NaN, which strconv reads), nor one past
+// what a float holds.
+func headerNumber(h http.Header, name string) (float64, bool) {
+	v := strings.TrimSpace(h.Get(name))
+	if v == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 // seconds is n seconds, bounded so that no header overflows a Duration.

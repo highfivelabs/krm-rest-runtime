@@ -79,6 +79,14 @@ func TestRateLimitHeaders(t *testing.T) {
 		{"IETF draft", map[string]string{"RateLimit-Remaining": "0", "RateLimit-Reset": "20"}, 20 * time.Second, true},
 		{"Retry-After before the reset", map[string]string{"Retry-After": "3", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "60"}, 3 * time.Second, true},
 		{"none left, no reset", map[string]string{"X-RateLimit-Remaining": "0"}, 0, true},
+		// What strconv reads as a float but is no wait: converting NaN to a
+		// Duration gives the lowest one on amd64, and 0 on arm64.
+		{"a reset that is no number", map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "NaN"}, 0, true},
+		{"a wait that is no number", map[string]string{"Retry-After": "NaN"}, 0, false},
+		{"an endless wait", map[string]string{"Retry-After": "Inf"}, 0, false},
+		{"none left that is no number", map[string]string{"X-RateLimit-Remaining": "NaN", "X-RateLimit-Reset": "60"}, 0, false},
+		{"a reset far past the clock", map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1e300"}, 2 * time.Hour, true},
+		{"a reset time gone by", map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700000000"}, 0, true},
 	} {
 		h := http.Header{}
 		for k, v := range c.h {
