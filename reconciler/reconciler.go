@@ -54,10 +54,16 @@ var ResyncJitter = 0.1
 
 // resyncAfter is Resync and its jitter.
 func resyncAfter() time.Duration {
-	if j := time.Duration(float64(Resync) * ResyncJitter); j > 0 {
-		return Resync + rand.N(j)
+	return Resync + jitter(time.Duration(float64(Resync)*ResyncJitter))
+}
+
+// jitter is a random wait of less than most (0 where most is not above
+// it), which spreads out objects that would else come back together.
+func jitter(most time.Duration) time.Duration {
+	if most <= 0 {
+		return 0
 	}
-	return Resync
+	return rand.N(most) //nolint:gosec // G404: spreads requeues out; nothing secret depends on it
 }
 
 // NotFoundRecheck is the total time the reconciler polls with backoff to
@@ -1309,7 +1315,7 @@ func StatusMessage(msg string) string {
 func (r *Reconciler) failResult(cause error) (ctrl.Result, error) {
 	var limited *rest.RateLimitedError
 	if errors.As(cause, &limited) {
-		return ctrl.Result{RequeueAfter: limited.RetryAfter + time.Second + rand.N(limited.RetryAfter/10+time.Second)}, nil
+		return ctrl.Result{RequeueAfter: limited.RetryAfter + time.Second + jitter(limited.RetryAfter/10+time.Second)}, nil
 	}
 	var apiErr *rest.APIError
 	var gqlErr *rest.GraphQLError

@@ -9,7 +9,10 @@ import (
 	"testing"
 )
 
-var fuzzShapes = []string{"ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "xoxb-", "sk_live_", "ddapp_", "cfat_", "AKIAABCDEFGHIJKLMNOP"}
+// fuzzShapes are the starts of credentials redaction knows by shape. The
+// AWS key ID is put together here so that no file holds one whole: a
+// secret scanner reads it as a key, made up or not.
+var fuzzShapes = []string{"ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "xoxb-", "sk_live_", "ddapp_", "cfat_", "AKIA" + strings.Repeat("Q", 16)}
 
 // fuzzToken is a credential of a known shape whose body is fuzz's letters
 // and digits.

@@ -351,8 +351,10 @@ func TestAccounts(t *testing.T) {
 		}
 	}
 	same := New(v, "https://api.example.com/", map[string]string{"secret": "y", "id": "x"})
-	if same.accountOf() != a || same.accountOf() != a {
-		t.Error("the same vendor, base URL and credentials: another account")
+	for _, call := range []string{"first", "second"} { // the second is the Client's own, kept
+		if same.accountOf() != a {
+			t.Errorf("the same vendor, base URL and credentials, %s call: another account", call)
+		}
 	}
 	accountsMu.Lock()
 	before := len(accounts)
