@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-03
+
 ### Added
 
 - Rate limits, kept per vendor account (a base URL and its credentials)
