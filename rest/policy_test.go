@@ -77,7 +77,7 @@ func TestPublicAddr(t *testing.T) {
 		if got := PublicAddr(a); got != c.ok {
 			t.Errorf("PublicAddr(%s) = %v, want %v", c.addr, got, c.ok)
 		}
-		err = checkDial("[" + a.String() + "]:443")
+		err = checkDial(context.Background(), "["+a.String()+"]:443", dialPublic)
 		if (err == nil) != c.ok || err != nil && !errors.Is(err, ErrEndpointPolicy) {
 			t.Errorf("checkDial(%s) = %v, want allowed %v", c.addr, err, c.ok)
 		}

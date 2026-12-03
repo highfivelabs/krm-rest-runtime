@@ -85,6 +85,9 @@ func liveSetup(t *testing.T, vendor *rest.Vendor, liveYAML []byte) *liveRun {
 		baseURL = cfg.BaseURL
 	}
 	r := newLiveRun(cfg, vendor, creds, baseURL, os.Getenv(EnvLiveRun))
+	// A live run waits a vendor's rate-limit pause out (up to five
+	// minutes) rather than fail every kind that comes up during one.
+	rest.MaxThrottleWait = max(rest.MaxThrottleWait, 5*time.Minute)
 	if r.api.BaseURL == "" {
 		t.Fatalf("live: no base URL: put baseURL in secret %s or live.yaml", cfg.Secret)
 	}

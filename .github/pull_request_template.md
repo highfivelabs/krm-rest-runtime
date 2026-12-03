@@ -1,6 +1,10 @@
 ## What and why
 
-<!-- One or two sentences. Link the Linear issue (HFL-123). -->
+<!--
+One or two sentences. Link the Linear issue (HFL-123). A change a vendor
+repository or a deployer would notice gets a line under "Unreleased" in
+CHANGELOG.md.
+-->
 
 ## Testing
 

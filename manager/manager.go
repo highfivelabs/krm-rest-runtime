@@ -7,6 +7,7 @@ package manager
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 
@@ -39,12 +40,17 @@ type Options struct {
 // --endpoints is the endpoint policy (rest.Endpoints): "any" (the default)
 // reaches whatever a Connection names; "public" only public https hosts,
 // the vendor's own where it names them (rest.Vendor.AllowedHosts), for a
-// manager many tenants share. --max-response-bytes and --request-timeout
-// bound each request.
+// manager many tenants share. --allowed-hosts names the only hosts a
+// Connection may reach, under either. --max-response-bytes and
+// --request-timeout bound each request; --api-qps and --api-burst how many
+// are sent to one account (rest.Policy).
 func Main(o Options) {
-	var groups, metrics, probes, endpoints string
+	var groups, metrics, probes, endpoints, allowed string
 	var leader bool
 	policy := rest.DefaultPolicy
+	flag.StringVar(&allowed, "allowed-hosts", "", "comma-separated hosts a Connection may reach, each a name or *.example.com (default: any the endpoint policy allows)")
+	flag.Float64Var(&policy.QPS, "api-qps", 0, "requests a second to one vendor account, across all controllers (0: the vendor's own rate, else 10; negative: no limit)")
+	flag.IntVar(&policy.Burst, "api-burst", 0, "requests to one vendor account at once (0: the vendor's own, else 20)")
 	flag.StringVar(&groups, "groups", "", "comma-separated API groups to run controllers for (default: all)")
 	flag.StringVar(&metrics, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&probes, "health-probe-bind-address", ":8081", "health probe address")
@@ -63,13 +69,44 @@ func Main(o Options) {
 		os.Exit(2)
 	}
 	policy.Endpoints = e
+	if policy.AllowedHosts, err = rest.ParseAllowedHosts(allowed); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	policy.QPS, policy.Burst = Rate(o.Vendor, policy.QPS, policy.Burst)
 	rest.DefaultPolicy = policy
-	ctrl.Log.Info("endpoint policy", "endpoints", e, "maxResponseBytes", policy.MaxResponse(), "requestTimeout", policy.Timeout().String())
+	ctrl.Log.Info("endpoint policy", "endpoints", e, "allowedHosts", policy.AllowedHosts, "maxResponseBytes", policy.MaxResponse(), "requestTimeout", policy.Timeout().String(), "apiQPS", policy.QPS, "apiBurst", policy.Burst)
 
 	if err := run(o, groups, metrics, probes, leader); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// Rate is the request rate the manager keeps to for one account of v:
+// what the flags name (qps, burst), else the vendor's own
+// (rest.Vendor.RateLimit), else rest.DefaultQPS and rest.DefaultBurst. A
+// negative qps is no limit (0, 0).
+func Rate(v *rest.Vendor, qps float64, burst int) (float64, int) {
+	if qps < 0 {
+		return 0, 0
+	}
+	if qps == 0 && v != nil {
+		qps = v.RateLimit.QPS
+		if burst <= 0 {
+			burst = v.RateLimit.Burst
+		}
+	}
+	if qps <= 0 {
+		qps = rest.DefaultQPS
+		if burst <= 0 {
+			burst = rest.DefaultBurst
+		}
+	}
+	if burst <= 0 {
+		burst = int(math.Ceil(qps))
+	}
+	return qps, burst
 }
 
 func run(o Options, groups, metrics, probes string, leader bool) error {

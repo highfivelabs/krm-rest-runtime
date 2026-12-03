@@ -15,3 +15,4 @@ a237bac5692cfe0f69549d7540eb620f0d7ab805:cassette/known_test.go:generic-api-key:
 a237bac5692cfe0f69549d7540eb620f0d7ab805:cassette/known_test.go:generic-api-key:32
 a237bac5692cfe0f69549d7540eb620f0d7ab805:cassette/known_test.go:generic-api-key:96
 a237bac5692cfe0f69549d7540eb620f0d7ab805:kindtest/live_redact_test.go:generic-api-key:70
+3e84e4f6bff9959ab8f7bf121ee74a527c188842:cassette/fuzz_test.go:aws-access-token:12

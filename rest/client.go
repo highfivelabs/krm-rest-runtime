@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 )
 
 // Vendor is what differs between APIs, apart from the descriptors.
@@ -63,8 +64,14 @@ type Vendor struct {
 	// "*.example.com" for any name under example.com. Under the
 	// EndpointsPublic policy a request to any other host is refused; none
 	// named allows any public host (a vendor customers run themselves,
-	// such as Vault). Under EndpointsAny they are not consulted.
+	// such as Vault). Under EndpointsAny they are not consulted. A
+	// deployer's own list (Policy.AllowedHosts) takes their place.
 	AllowedHosts []string
+	// RateLimit is the request rate the vendor allows one account, where
+	// it is known: the manager keeps to it unless its flags name another
+	// (--api-qps, --api-burst). The zero value is DefaultQPS and
+	// DefaultBurst.
+	RateLimit RateLimit
 }
 
 // MissingKeys names what a Connection's Secret (data, by key) lacks: ""
@@ -123,8 +130,11 @@ type Client struct {
 	Creds   map[string]string
 	HTTP    *http.Client
 	// Policy bounds every request: the hosts it may reach, the size of an
-	// answer, the time it may take.
+	// answer, the time it may take, and how many a second are sent.
 	Policy Policy
+
+	// acct is what the account's requests are counted in (ratelimit.go).
+	acct atomic.Pointer[account]
 }
 
 // New returns a client; baseURL may be empty. It keeps to DefaultPolicy.
@@ -235,13 +245,23 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 		rd = bytes.NewReader(b)
 		contentType = "application/json"
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.Policy.Timeout())
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
+	target, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := CheckURL(c.Vendor, c.Policy, req.URL); err != nil {
+	if err := CheckURL(c.Vendor, c.Policy, target); err != nil {
+		return nil, nil, err
+	}
+	// The wait for the account's rate is not part of the request's
+	// deadline: it ends with the caller's context.
+	acct := c.accountOf()
+	if err := acct.before(ctx, c.Policy); err != nil {
+		return nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	ctx, cancel := context.WithTimeout(withScheme(ctx, target.Scheme), c.Policy.Timeout())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
+	if err != nil {
 		return nil, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
@@ -273,6 +293,7 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 	if err != nil {
 		return nil, nil, err
 	}
+	limited := acct.after(resp.StatusCode, resp.Header, data)
 	if int64(len(data)) > max {
 		return nil, nil, fmt.Errorf("%s %s: %w: more than %d bytes", method, path, ErrResponseTooLarge, max)
 	}
@@ -284,6 +305,9 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 	}
 	if resp.StatusCode > 299 && c.Vendor.NotFoundReq != nil && c.Vendor.NotFoundReq(method, path, resp.StatusCode, data) {
 		return nil, nil, ErrNotFound
+	}
+	if limited != nil {
+		return nil, nil, fmt.Errorf("%s %s: %w", method, path, limited)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, nil, &APIError{Status: resp.StatusCode, Body: string(data)}
