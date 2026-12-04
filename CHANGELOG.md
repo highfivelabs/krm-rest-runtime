@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-04
+
 ### Added
 
 - Moving a resource between clusters without writing it
