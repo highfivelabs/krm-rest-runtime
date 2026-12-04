@@ -263,6 +263,13 @@ func TestRedactFindings(t *testing.T) {
 		"slack hook":       {`{"url":"https://hooks.slack.com/services/T000/B000/XXXXsecretXXXX"}`, "XXXXsecret", `"url"`},
 		"header text":      {`{"headers":"Authorization: Basic dXNlcjpwYXNz"}`, "dXNlcjpwYXNz", "headers"},
 		"plain kept":       {`{"token_endpoint_auth_method":"client_secret_post","token_type":"Bearer"}`, "", "client_secret_post"},
+		// A "%" before a credential unescapes into it ("%dd" of "ddapp_")
+		// or is not valid escaping ("%xo"); both are read as written too.
+		"percent before a name":    {"%ddapp_" + strings.Repeat("Q", 32) + "=", "app_QQQQ", ""},
+		"percent before a value":   {"a=1&k=%ddapp_" + strings.Repeat("Q", 32), "app_QQQQ", "a=1"},
+		"bad escape before a name": {"%xoxb-0" + strings.Repeat("Q", 20) + "=", "xoxb-0QQQ", ""},
+		"text after JSON":          {"{}glpat-" + strings.Repeat("Q", 20) + " 0", "glpat-QQQ", "{}"},
+		"JSON after JSON":          {`{"n":1} {"note":"glpat-` + strings.Repeat("Q", 20) + `"}`, "glpat-QQQ", `{"n":1}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := Redact(tc.in)
