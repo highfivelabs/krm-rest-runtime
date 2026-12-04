@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-04
+
 ### Added
 
 - `reconciler.AdoptAnnotations(source)`: the annotations an object on
