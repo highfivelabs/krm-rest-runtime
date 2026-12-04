@@ -253,6 +253,11 @@ type Op struct {
 	// empty (Atlas's search deployment answers {} with no id). Such an
 	// answer counts as not found.
 	Absent map[string]any `json:"absent,omitempty"`
+	// GoneIf, on a read: fields whose being set (not null, not empty)
+	// means the resource is gone though the API still answers it: an
+	// archived resource (Anthropic's archived_at), which its Terraform
+	// provider drops from state. Such an answer counts as not found.
+	GoneIf []string `json:"goneIf,omitempty"`
 	// Envelope is where this call's answer holds the object, instead of
 	// the kind's Envelope, as a slash path whose numeric parts index an
 	// array: Cloudflare's bulk creates answer {"result": [{...}]}
@@ -299,9 +304,17 @@ type Op struct {
 func (k *Kind) ReadsByBody() bool { return k.Read.Body != nil }
 
 // IsAbsent reports whether a read's answer obs says there is no resource
-// (Op.Absent).
+// (Op.Absent, Op.GoneIf).
 func (op *Op) IsAbsent(obs map[string]any) bool {
-	if op == nil || len(op.Absent) == 0 {
+	if op == nil {
+		return false
+	}
+	for _, f := range op.GoneIf {
+		if got := Dig(obs, strings.ReplaceAll(f, ".", "/")); got != nil && got != "" {
+			return true
+		}
+	}
+	if len(op.Absent) == 0 {
 		return false
 	}
 	for f, want := range op.Absent {
@@ -715,6 +728,14 @@ type Kind struct {
 	// closes a GitHub issue: PATCH {"state": "closed"}, delete.body), so
 	// nothing checks it is gone.
 	Stays string `json:"stays,omitempty"`
+	// Protect, what deleting the resource loses: deletion protection, as
+	// a Terraform provider's deletion_protection that is on by default
+	// (Anthropic's workspaces: archiving one cannot be undone and
+	// deactivates every API key in it). Deleting the object sends no
+	// delete unless it carries krm.hfl.dev/deletion-policy: delete; until
+	// then it stays, with its finalizer, Ready False and reason
+	// DeletionProtected. abandon still releases it.
+	Protect string `json:"protect,omitempty"`
 	// SecretOutputs are response fields (dotted inside objects) that hold
 	// a secret the API makes (an API key's privateKey, a token's value),
 	// often answered only on create. They are never kept in
@@ -951,6 +972,9 @@ func (k *Kind) validate() error {
 		if k.Forget != "" {
 			return fmt.Errorf("forget is for crud kinds")
 		}
+	}
+	if k.Protect != "" && k.Delete == nil && !k.StateDeletes() {
+		return fmt.Errorf("protect is for a kind whose deletion deletes something")
 	}
 	switch k.Shape {
 	case CRUD:

@@ -73,6 +73,11 @@ More kind keys for these:
     id: {from: id, match: "gid://gitlab/Boards::EpicBoard/{id}"}
                                             # the ID is part of the field
     stays: <why>                            # the delete leaves it readable
+    protect: <what deleting loses>          # deletion protection: deleting
+                                            # the object deletes it only with
+                                            # krm.hfl.dev/deletion-policy: delete
+    read: {..., goneIf: [archived_at]}      # set, the resource is gone
+                                            # though the API answers it
     set: {field: labels, key: name, param: name, list: ""}
                                             # (with readEach: {method, path}: the
                                             # list holds keys, this reads one;
@@ -157,7 +162,7 @@ def template_names(t):
     return []
 
 
-REST_KEYS = {"method", "path", "find", "query", "headers", "body", "ok", "bareBody", "envelope", "bodyArray", "absent", "carry", "outer", "sendBody", "request", "whole"}
+REST_KEYS = {"method", "path", "find", "query", "headers", "body", "ok", "bareBody", "envelope", "bodyArray", "absent", "carry", "outer", "sendBody", "request", "whole", "goneIf"}
 
 
 def rest_operation(fn, name, src, params, fields, id_param, placeholders):
@@ -202,6 +207,12 @@ def rest_operation(fn, name, src, params, fields, id_param, placeholders):
         if name != "read":
             sys.exit(f"{where}: only a read says there is none (absent)")
         out["absent"] = dict(src["absent"])
+    if src.get("goneIf"):
+        # Fields whose being set means the resource is gone though the API
+        # answers it (an archived resource: archived_at).
+        if name != "read":
+            sys.exit(f"{where}: only a read says the resource is gone (goneIf)")
+        out["goneIf"] = [str(f) for f in src["goneIf"]]
     if src.get("carry"):
         if name not in ("update", "delete"):
             sys.exit(f"{where}: an update or a delete carries fields")
@@ -527,6 +538,13 @@ def build_kinds(cfg, base, gaps, ctx):
             if "delete" not in desc or desc["delete"].get("method") == "DELETE":
                 sys.exit(f"{fn}: stays is for a delete that is not a DELETE")
             desc["stays"] = src["stays"]
+        if src.get("protect"):
+            # Deletion protection: what deleting it loses (descriptor
+            # Kind.Protect); the object deletes it only with
+            # krm.hfl.dev/deletion-policy: delete.
+            if "delete" not in desc:
+                sys.exit(f"{fn}: protect is for a kind with a delete")
+            desc["protect"] = str(src["protect"])
         if src.get("state"):
             # A field set by a call per value (Okta's domain verification:
             # POST .../verify for VERIFIED), as overrides.states.

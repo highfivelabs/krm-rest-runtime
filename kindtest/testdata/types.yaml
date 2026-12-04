@@ -252,6 +252,22 @@ kinds:
   params: [{name: repo, field: repo}]
   id: {param: number, from: number}
   sample: {repo: r1, title: t1}
+# Archived, not deleted, and protected from deletion by default (Anthropic's
+# agents): the delete is a POST to .../archive, an archived one still reads
+# with archived_at set (gone all the same), and deleting the object archives
+# it only with krm.hfl.dev/deletion-policy: delete.
+- kind: Agent
+  group: things.example.hfl.dev
+  version: v1alpha1
+  plural: agents
+  shape: crud
+  create: {method: POST, path: "/v1/agents"}
+  read: {method: GET, path: "/v1/agents/{agent_id}", goneIf: [archived_at]}
+  update: {method: POST, path: "/v1/agents/{agent_id}"}
+  delete: {method: POST, path: "/v1/agents/{agent_id}/archive"}
+  protect: Archiving an agent cannot be undone.
+  id: {param: agent_id, from: id}
+  sample: {name: a1, system: be brief}
 # A link sent as a one-element array in an envelope, read from a wrapped list
 # (PagerDuty's business service subscribers: POST .../subscribers
 # {"subscribers": [{...}]}, undone by the same body to .../unsubscribe).

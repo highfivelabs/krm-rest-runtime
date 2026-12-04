@@ -20,6 +20,19 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Added
+
+- `protect` on a kind: deletion protection, for a Terraform provider's
+  `deletion_protection` that is on by default. Deleting the object sends
+  nothing until it is annotated `krm.hfl.dev/deletion-policy: delete`;
+  until then it stays, Ready False with reason `DeletionProtected` and the
+  message saying what deleting loses. `abandon` still releases it. The
+  kind tests check both steps.
+- `read.goneIf`: fields whose being set means the resource is gone though
+  the API still answers it (an archived resource's `archived_at`). Such a
+  read counts as not found, so the resource is made again, as after a
+  delete outside Kubernetes. The kind tests check it.
+
 ## [0.22.0] - 2026-12-04
 
 ### Added

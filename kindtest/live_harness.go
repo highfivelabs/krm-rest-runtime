@@ -793,8 +793,21 @@ func (r *liveRun) one(t *testing.T, f *descriptor.File, k *descriptor.Kind, lk *
 		}
 	}
 
-	// 4. Delete, and check it is gone.
+	// 4. Delete, and check it is gone. A protected kind (Kind.Protect)
+	// deletes only with krm.hfl.dev/deletion-policy: delete.
 	got = get("delete")
+	if k.Protect != "" {
+		ann := got.GetAnnotations()
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		ann[reconciler.AnnDeletionPolicy] = reconciler.DeletionPolicyDelete
+		got.SetAnnotations(ann)
+		if err := c.Update(ctx, got); err != nil {
+			failf("delete: allow it (deletion-policy: delete): %v", err)
+		}
+		got = get("delete")
+	}
 	if err := c.Delete(ctx, got); err != nil {
 		failf("delete: %v", err)
 	}

@@ -389,8 +389,12 @@ func relocate(t *testing.T, f *descriptor.File, k *descriptor.Kind, vendor *rest
 	a = newCluster(t, "A again", f, k, vendor, hooks, srv.URL)
 	move(b, a, dst, "B to A")
 
-	// 7. Deleted for good: as any object's delete.
+	// 7. Deleted for good: as any object's delete (a protected kind's,
+	// with krm.hfl.dev/deletion-policy: delete).
 	before := api.Len()
+	if k.Protect != "" {
+		a.annotate(t, "sample", map[string]string{reconciler.AnnDeletionPolicy: reconciler.DeletionPolicyDelete})
+	}
 	if err := a.c.Delete(context.Background(), a.get(t, "sample")); err != nil {
 		t.Fatal(err)
 	}

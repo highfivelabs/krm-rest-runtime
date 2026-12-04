@@ -57,7 +57,7 @@ has no secret to give its consumers.
 
 | Annotation | Values | Read |
 | --- | --- | --- |
-| `krm.hfl.dev/deletion-policy` | `abandon`, or `delete` (the default) | on deletion |
+| `krm.hfl.dev/deletion-policy` | `abandon`, or `delete` (the default; a protected kind deletes only when it is set) | on deletion |
 | `krm.hfl.dev/reconcile-policy` | `manage` (the default), `observe`, `pause` | every reconcile |
 | `krm.hfl.dev/adopt-id` | the resource's ID, as `status.id` holds it | while `status.id` is empty |
 | `krm.hfl.dev/adopt-state` | a JSON object of the previous object's status fields a read cannot show: `appliedHash` | while `status.appliedHash` is empty |
@@ -100,6 +100,7 @@ where a kind's shape or a vendor's hooks differ.
 | Repository | Kinds | 1 Release | 2 Adopt | 3 Fence | 4 Observe | 5 Identity | 6 Tenant | 7 Restart | 8 Rollback |
 | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- |
 | krm-rest-runtime (all generated kinds) | | present | present | present | partial (a) | present | partial (b) | present | present |
+| anthropic-krm-extensions | 26 | present (f) | present (f) | present | present | present | partial (b) | present | present |
 | cloudflare-krm-extensions | 258 | present | present | present | present | present | partial (b) | present | present |
 | confluent-krm-extensions | 62 | present | present | present | partial: 1 kind (a) | present | partial (b) | present | present |
 | datadog-krm-extensions | 166 | present | present | present | partial: 1 kind (a) | present | partial (b) | present | present |
@@ -138,6 +139,16 @@ present.
 
 (e) Deleting a `ProjectServiceAccount` without `abandon` also deletes the
 organization's service account; with `abandon` nothing is sent.
+
+(f) Eleven Anthropic kinds are protected from deletion (`protect`), as the
+provider's `deletion_protection` is on by default: deleting the object
+sends nothing until it is annotated `deletion-policy: delete`, so a source
+object deleted by mistake loses nothing. Archived resources count as gone
+(`read.goneIf`), so adopting an archived ID makes a new resource rather
+than managing the archived one. Four write-only fields (a telemetry
+destination's `headers`, a tunnel certificate's `ca_certificate_pem`, a
+federation rule's `workspace_id`, a memory's `precondition`) are written
+once on adoption without `adopt-state`, as (c).
 
 ### Cloud gap fillers (on their upstream's runtime)
 
