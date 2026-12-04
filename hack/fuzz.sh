@@ -22,12 +22,17 @@ if ((${#pkgs[@]} == 0)); then
   while read -r dir; do pkgs+=("$dir"); done < <(grep -rl --include='*_test.go' --exclude-dir=.worktrees '^func Fuzz' . | xargs -n1 dirname | sort -u)
 fi
 
-failed=0
+failures=()
 for pkg in "${pkgs[@]}"; do
   while read -r target; do
     [[ $target == Fuzz* ]] || continue
     echo "--- $pkg $target ($fuzztime)"
-    go test "$pkg" -run '^$' -fuzz "^${target}\$" -fuzztime "$fuzztime" || failed=1
+    go test "$pkg" -run '^$' -fuzz "^${target}\$" -fuzztime "$fuzztime" || failures+=("$pkg $target")
   done < <(go test "$pkg" -list '^Fuzz' | grep '^Fuzz' || true)
 done
-exit $failed
+# Last, so the end of the output (all hack/ci.sh shows of a failed step)
+# names what failed.
+if ((${#failures[@]})); then
+  echo "--- failed: ${failures[*]}"
+  exit 1
+fi

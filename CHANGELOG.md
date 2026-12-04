@@ -54,6 +54,19 @@ in the pull requests (#1 to #34).
 - Deleting an object with `deletion-policy: abandon` no longer reads its
   Connection, its Secret or the objects it refers to: none of them need
   exist any more.
+- `hack/fuzz.sh` ends by naming the targets that failed, so a failed
+  fuzz step in `hack/ci.sh` (which shows its last lines) says which.
+
+### Fixed
+
+- Redaction left a credential of a known shape after a `%` in text that
+  reads as a form (`%<token>=`, or a value `k=%<token>`): the `%` either
+  unescaped into the credential (`%dd` of `ddapp_`) or was not valid
+  escaping. Names and values are now read both as written and unescaped.
+  Found by `FuzzRedactToken` (HFL-1033).
+- Redaction of text that starts with a JSON value and goes on
+  (`{}<token>`, two JSON values) left what followed the value as it was,
+  or dropped it. Such text is redacted as prose (HFL-1033).
 
 ## [0.20.0] - 2026-12-03
 

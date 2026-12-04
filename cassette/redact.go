@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"strings"
@@ -295,16 +296,31 @@ func redactProse(s string, keep *keeper) string {
 }
 
 func redactJSON(text string, keep *keeper) (string, bool) {
-	dec := json.NewDecoder(strings.NewReader(text))
-	dec.UseNumber() // large IDs keep every digit
-	var v any
-	if dec.Decode(&v) != nil {
+	v, ok := decodeOne(text)
+	if !ok {
 		return "", false
 	}
 	if !redactValue(v, keep) {
 		return text, true
 	}
 	return encodeJSON(v, text), true
+}
+
+// decodeOne decodes text that is one JSON value, with nothing but space
+// after it; numbers keep every digit (large IDs). Text after a value
+// ("{}glpat-...") makes it not JSON, so it is redacted as prose: as JSON,
+// what follows the value would be left as it is, or lost.
+func decodeOne(text string) (any, bool) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false
+	}
+	return v, true
 }
 
 func encodeJSON(v any, fallback string) string {
@@ -422,34 +438,48 @@ func redactQuery(q string, keep *keeper) string {
 		if !ok {
 			continue
 		}
-		dv, err := url.QueryUnescape(v)
-		if err != nil {
-			dv = v
-		}
+		dv := unescapeOr(v)
 		// A credential by its shape where a name would be: text that only
 		// reads as a form ("<token>=", a token that ends in base64's
-		// padding) has it there.
+		// padding) has it there. Names and values are read both as written
+		// and unescaped: a "%" before a credential may unescape into part
+		// of it ("%dd" of "%ddapp_...") or not be valid escaping ("%xo").
 		name := k
-		if dk, err := url.QueryUnescape(k); err == nil && !keep.keeps(dk) {
+		for _, dk := range []string{k, unescapeOr(k)} {
+			if keep.keeps(dk) {
+				continue
+			}
 			if out := redactText(dk, keep); out != dk {
 				name = out
 				parts[i] = name + "=" + v
+				break
 			}
 		}
 		if keep.keeps(dv) {
 			continue
 		}
 		switch {
-		case secretName(k) && looksSecret(k, dv), nameHas(k, queryNames) && len(dv) >= minScrub, shaped(dv):
+		case secretName(k) && looksSecret(k, dv), nameHas(k, queryNames) && len(dv) >= minScrub, shaped(dv), shaped(v):
 			keep.took(dv)
 			parts[i] = name + "=" + Redacted
 		default:
 			if out := redactText(dv, keep); out != dv {
 				parts[i] = name + "=" + out
+			} else if out := redactText(v, keep); out != v {
+				parts[i] = name + "=" + out
 			}
 		}
 	}
 	return strings.Join(parts, "&")
+}
+
+// unescapeOr is s query-unescaped, or s as it is where it is not valid
+// escaping.
+func unescapeOr(s string) string {
+	if u, err := url.QueryUnescape(s); err == nil {
+		return u
+	}
+	return s
 }
 
 // RedactPath redacts a request path: its query's secrets, and credentials
@@ -600,10 +630,8 @@ func refill(text string, sent, sentAt map[string]string) string {
 	if len(sent)+len(sentAt) == 0 || !strings.Contains(text, Redacted) && !strings.Contains(text, RedactedEmail) {
 		return text
 	}
-	dec := json.NewDecoder(strings.NewReader(text))
-	dec.UseNumber()
-	var v any
-	if dec.Decode(&v) != nil {
+	v, ok := decodeOne(text)
+	if !ok {
 		return text
 	}
 	changed := false
@@ -791,10 +819,8 @@ func redactFields(t string, names []string, keep *keeper) string {
 		}
 		return changed
 	}
-	dec := json.NewDecoder(strings.NewReader(t))
-	dec.UseNumber()
-	var v any
-	if dec.Decode(&v) != nil || !walk(v) {
+	v, ok := decodeOne(t)
+	if !ok || !walk(v) {
 		return t
 	}
 	return encodeJSON(v, t)
