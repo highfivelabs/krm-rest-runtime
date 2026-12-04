@@ -15,6 +15,9 @@ whose documents and calls are copied as they are. A file:
 
     terraform: [gitlab_group_saved_reply]   # gap types it stands in for
     kind: GroupSavedReply                   # optional: from the first type
+    group: agents                           # optional: the API group's first
+                                            # label; else the longest type's
+                                            # first word
     shape: crud                             # crud, upsert or settings
     params:                                 # spec fields that say where it is
       groupPath: {type: string, description: ...}
@@ -347,7 +350,13 @@ def build_kinds(cfg, base, gaps, ctx):
             sys.exit(f"{fn}: terraform must list gap types ({', '.join(missing) or 'none listed'} not in the gap list)")
         words = max(tf, key=len)[len(prefix) + 1:].split("_")
         kind = src.get("kind") or ctx["camel"](words)
-        group = f"{words[0]}.{suffix}"
+        # group: the API group's first label, where the Terraform type's
+        # first word is not the area (Anthropic's anthropic_beta_agent: the
+        # word is the API's release stage, the area agents), as SQL kinds.
+        area = src.get("group") or words[0]
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", str(area)):
+            sys.exit(f"{fn}: group {area} is not a DNS label (lowercase letters, digits and -)")
+        group = f"{area}.{suffix}"
         if (group, kind) in ctx["used"]:
             sys.exit(f"{fn}: {kind} in {group} is already a kind")
         ctx["used"][(group, kind)] = True
