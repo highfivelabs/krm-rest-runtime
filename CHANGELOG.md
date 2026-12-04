@@ -22,6 +22,8 @@ in the pull requests (#1 to #34).
 
 ### Added
 
+- `reconciler.AdoptAnnotations(source)`: the annotations an object on
+  another cluster needs to take over the source's resource.
 - A hand-written kind's file may name its API group (`group: agents`), as
   a SQL kind's may; else the group is still the longest Terraform type's
   first word. For vendors whose type names start with a release stage
@@ -29,6 +31,22 @@ in the pull requests (#1 to #34).
 - `descriptionSource` in vendor.yaml: what the report says field
   descriptions come from, for a vendor with no OpenAPI spec. Unset, the
   report reads as before.
+
+### Changed
+
+- An unknown value of `krm.hfl.dev/deletion-policy` or
+  `krm.hfl.dev/reconcile-policy` (`abandn`, `Pause`) is no longer guessed
+  at. Before, an unknown deletion policy deleted the resource and an
+  unknown reconcile policy managed it. Now the object sends nothing, its
+  deletion waits (the finalizer stays), and a `Paused` condition with
+  reason `InvalidAnnotation` names the value until it is fixed.
+  `deletion-policy` takes `abandon` or `delete`; none still deletes.
+- `krm.hfl.dev/adopt-applied-hash` is replaced by `krm.hfl.dev/adopt-state`,
+  a JSON object of the previous object's status fields a read cannot show
+  (`{"appliedHash": "..."}`), so a move can carry more of them later
+  (rotation schedules) under one name. A mover that wrote
+  adopt-applied-hash writes adopt-state instead, or uses
+  `AdoptAnnotations`.
 
 ## [0.21.0] - 2026-12-04
 

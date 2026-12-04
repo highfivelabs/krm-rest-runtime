@@ -198,9 +198,10 @@ func TestAdoptIDNotFoundCreatesNothing(t *testing.T) {
 }
 
 // A write-only field cannot be read back, so adopting a kind that has one
-// would write it again: unless the object carries the applied hash of the
-// one it took over from, which vouches that the spec is what was written.
-func TestAdoptAppliedHashVouchesForWriteOnly(t *testing.T) {
+// would write it again: unless the object's adopt-state carries the applied
+// hash of the one it took over from, which vouches that the spec is what
+// was written.
+func TestAdoptStateVouchesForWriteOnly(t *testing.T) {
 	k := variableKind()
 	k.WriteOnly = []string{"secret"}
 	spec := map[string]any{"repo": "r1", "value": "x", "secret": "s"}
@@ -228,7 +229,7 @@ func TestAdoptAppliedHashVouchesForWriteOnly(t *testing.T) {
 			ctx := context.Background()
 			ann := map[string]string{AnnAdoptID: "v9", AnnReconcilePolicy: PolicyObserve}
 			if tc.vouch {
-				ann[AnnAdoptAppliedHash] = hashOf(r, c, req)
+				ann[AnnAdoptState] = `{"appliedHash":"` + hashOf(r, c, req) + `"}`
 			}
 			annotate(t, ctx, r, req, getObj(t, c, r, req), ann)
 			if _, err := r.Reconcile(ctx, req); err != nil {
@@ -258,9 +259,9 @@ func TestAdoptAppliedHashVouchesForWriteOnly(t *testing.T) {
 	}
 }
 
-// An unknown reconcile policy manages, as none does.
+// An unknown reconcile policy pauses: a mistake must not write.
 func TestReconcilePolicyOf(t *testing.T) {
-	for in, want := range map[string]string{"": PolicyManage, "manage": PolicyManage, "observe": PolicyObserve, "pause": PolicyPause, "Pause": PolicyManage, "skip": PolicyManage} {
+	for in, want := range map[string]string{"": PolicyManage, "manage": PolicyManage, "observe": PolicyObserve, "pause": PolicyPause, "Pause": PolicyPause, "skip": PolicyPause} {
 		obj := &unstructured.Unstructured{}
 		if in != "" {
 			obj.SetAnnotations(map[string]string{AnnReconcilePolicy: in})
@@ -268,5 +269,90 @@ func TestReconcilePolicyOf(t *testing.T) {
 		if got := ReconcilePolicyOf(obj); got != want {
 			t.Errorf("ReconcilePolicyOf(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A policy value the controller does not know is never acted on: the
+// object sends nothing, its deletion waits with its finalizer, and its
+// status names the value. Fixed, it carries on as the value says.
+func TestUnknownPolicyHolds(t *testing.T) {
+	for _, tc := range []struct {
+		ann         map[string]string
+		fixed       map[string]string
+		wantDeletes int
+	}{
+		{map[string]string{AnnDeletionPolicy: "abandn"}, map[string]string{AnnDeletionPolicy: DeletionPolicyAbandon}, 0},
+		{map[string]string{AnnDeletionPolicy: "Delete"}, map[string]string{AnnDeletionPolicy: DeletionPolicyDelete}, 1},
+		{map[string]string{AnnReconcilePolicy: "skip"}, map[string]string{AnnReconcilePolicy: PolicyManage}, 1},
+		{map[string]string{AnnAdoptState: "abc"}, map[string]string{AnnAdoptState: `{"appliedHash":"x"}`}, 1},
+	} {
+		srv, n := existingVariable(t, "x")
+		r, c, req := newTestReconciler(t, variableKind(), srv.URL, map[string]any{"repo": "r1", "value": "x"})
+		ctx := context.Background()
+		annotate(t, ctx, r, req, getObj(t, c, r, req), map[string]string{AnnAdoptID: "v9"})
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		before := n["GET"] + writes(n)
+		with := func(m map[string]string) map[string]string {
+			all := map[string]string{AnnAdoptID: "v9"}
+			for k, v := range m {
+				all[k] = v
+			}
+			return all
+		}
+		annotate(t, ctx, r, req, getObj(t, c, r, req), with(tc.ann))
+		if err := c.Delete(ctx, getObj(t, c, r, req)); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := r.Reconcile(ctx, req); err != nil {
+				t.Fatalf("%v: %v", tc.ann, err)
+			}
+		}
+		if got := n["GET"] + writes(n); got != before {
+			t.Errorf("%v: calls = %d, want none", tc.ann, got-before)
+		}
+		obj := getObj(t, c, r, req) // still there: its deletion waits
+		conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+		held := false
+		for _, c := range conds {
+			if m := c.(map[string]any); m["type"] == "Paused" && m["reason"] == "InvalidAnnotation" {
+				held = true
+			}
+		}
+		if !held {
+			t.Errorf("%v: no Paused/InvalidAnnotation condition: %v", tc.ann, conds)
+		}
+		annotate(t, ctx, r, req, obj, with(tc.fixed))
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatalf("%v fixed: %v", tc.fixed, err)
+		}
+		if n["DELETE"] != tc.wantDeletes {
+			t.Errorf("%v fixed: DELETE calls = %d, want %d", tc.fixed, n["DELETE"], tc.wantDeletes)
+		}
+		gone := &unstructured.Unstructured{}
+		gone.SetGroupVersionKind(r.Kind.GVK())
+		if err := c.Get(ctx, req.NamespacedName, gone); err == nil {
+			t.Errorf("%v fixed: the object is still there", tc.fixed)
+		}
+	}
+}
+
+// AdoptAnnotations carries the ID and the applied hash, and adopt-state
+// reads back what it wrote.
+func TestAdoptAnnotations(t *testing.T) {
+	src := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"id": "v9", "appliedHash": "h1"}}}
+	ann := AdoptAnnotations(src)
+	if ann[AnnAdoptID] != "v9" {
+		t.Errorf("adopt-id = %q, want v9", ann[AnnAdoptID])
+	}
+	dst := &unstructured.Unstructured{Object: map[string]any{}}
+	dst.SetAnnotations(ann)
+	if h := lastApplied(dst); h != "h1" {
+		t.Errorf("lastApplied = %q, want h1", h)
+	}
+	if got := AdoptAnnotations(&unstructured.Unstructured{Object: map[string]any{}}); len(got) != 0 {
+		t.Errorf("nothing to carry: %v, want none", got)
 	}
 }

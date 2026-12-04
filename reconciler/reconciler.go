@@ -111,25 +111,32 @@ const (
 	// whose path is all spec fields (an upsert, a settings kind) needs
 	// none: it is read before it is written.
 	AnnAdoptID = "krm.hfl.dev/adopt-id"
-	// AnnDeletionPolicy "abandon" leaves the resource when the object is
-	// deleted: the finalizer goes, no delete is sent, and neither the
-	// Connection nor the objects it refers to need to exist. Anything
-	// else, or none, deletes it (the default).
+	// AnnDeletionPolicy says what deleting the object does to the
+	// resource: "abandon" leaves it (the finalizer goes, no delete is
+	// sent, and neither the Connection nor the objects it refers to need
+	// to exist); "delete", or none, deletes it. Any other value is a
+	// mistake, and the object is held (annotationErr).
 	AnnDeletionPolicy = "krm.hfl.dev/deletion-policy"
 	// AnnReconcilePolicy says what the controller may do with the
-	// resource (relocate.go): "manage" (the default, also for an unknown
-	// value) reads and writes it; "observe" only reads it and reports how
-	// the spec differs (status.drift); "pause" sends nothing at all. An
-	// object that is observed or paused is never deleted in the API: its
-	// deletion releases the resource, as abandon does.
+	// resource (relocate.go): "manage" (the default) reads and writes it;
+	// "observe" only reads it and reports how the spec differs
+	// (status.drift); "pause" sends nothing at all. An object that is
+	// observed or paused is never deleted in the API: its deletion
+	// releases the resource, as abandon does. Any other value is a
+	// mistake, and the object is held (annotationErr).
 	AnnReconcilePolicy = "krm.hfl.dev/reconcile-policy"
-	// AnnAdoptAppliedHash is the status.appliedHash of the object that
-	// managed the resource before (on another cluster). Where it equals
-	// this object's own hash, what was last written is what this spec
-	// would write, so fields the API never returns (write-only) need not
-	// be written again on adoption. Read while status.appliedHash is
-	// empty.
-	AnnAdoptAppliedHash = "krm.hfl.dev/adopt-applied-hash"
+	// AnnAdoptState is what the object that managed the resource before
+	// (on another cluster) knew and a read cannot show: a JSON object of
+	// its status fields, written by whatever moves the resource, not by
+	// people. Read while this object has written nothing itself. The
+	// fields used are in adoptState.
+	AnnAdoptState = "krm.hfl.dev/adopt-state"
+)
+
+// The values of krm.hfl.dev/deletion-policy.
+const (
+	DeletionPolicyAbandon = "abandon"
+	DeletionPolicyDelete  = "delete"
 )
 
 // SetupWithManager registers the controller.
@@ -157,9 +164,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if spec == nil {
 		spec = map[string]any{}
 	}
+	if err := annotationErr(obj); err != nil {
+		// A value it does not know is never acted on: nothing is sent,
+		// and a deletion waits (the finalizer stays) until it is fixed.
+		return r.paused(ctx, obj, "InvalidAnnotation", err.Error()+": nothing is read, written or deleted until it is fixed")
+	}
 	deleting := !obj.GetDeletionTimestamp().IsZero()
 	policy := ReconcilePolicyOf(obj)
-	if deleting && (obj.GetAnnotations()[AnnDeletionPolicy] == "abandon" || policy != PolicyManage) {
+	if deleting && (obj.GetAnnotations()[AnnDeletionPolicy] == DeletionPolicyAbandon || policy != PolicyManage) {
 		// Released: nothing is sent, so nothing it needs (the Connection,
 		// the objects it refers to) has to be there any more.
 		if controllerutil.RemoveFinalizer(obj, r.finalizer()) {
@@ -168,7 +180,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 	if policy == PolicyPause {
-		return r.paused(ctx, obj)
+		return r.paused(ctx, obj, "ReconcilePolicyPause", AnnReconcilePolicy+" is pause: nothing is read or written until it is removed")
 	}
 	resolved, err := r.resolveRefs(ctx, obj, spec, deleting)
 	if err != nil {
