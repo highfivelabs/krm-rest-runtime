@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -258,6 +259,23 @@ func (s *Server) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.store)
+}
+
+// Snapshot is a deep copy of everything the fake holds, by path: two
+// snapshots are equal when nothing was made, changed or deleted between
+// them.
+func (s *Server) Snapshot() map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := json.Marshal(map[string]any{"store": s.store, "batches": s.batches, "sql": s.sql.snapshot()})
+	if err != nil {
+		panic(fmt.Sprintf("fake: snapshot: %v", err))
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		panic(fmt.Sprintf("fake: snapshot: %v", err))
+	}
+	return out
 }
 
 // Paths lists stored object paths.

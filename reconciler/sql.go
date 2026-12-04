@@ -99,11 +99,14 @@ func (r *Reconciler) syncSQL(ctx context.Context, api *rest.Client, params map[s
 	}
 	if was == "" {
 		// Never made: make it. CREATE refuses a name that is taken, so an
-		// object this one did not make is never taken over.
+		// object this one did not make is never taken over, unless it says
+		// so with krm.hfl.dev/adopt-id.
 		return create()
 	}
 	obs, err := sk.Read(ctx, body, id)
 	switch {
+	case errors.Is(err, rest.ErrNotFound) && adopting(ctx):
+		return nil, "", fmt.Errorf("read: %s, which %s names, is not there; nothing is created: %w", was, AnnAdoptID, err)
 	case errors.Is(err, rest.ErrNotFound):
 		return create() // dropped outside Kubernetes: make it again
 	case err != nil:

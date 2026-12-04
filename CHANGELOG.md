@@ -20,6 +20,41 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Added
+
+- Moving a resource between clusters without writing it
+  (`docs/relocation.md`): `krm.hfl.dev/reconcile-policy` is `manage` (the
+  default), `observe` (read only; `status.drift` and `status.unverifiable`
+  list what differs or cannot be read, and Ready says whether the spec is
+  the resource) or `pause` (nothing sent at all). An observed or paused
+  object's deletion releases the resource, as `deletion-policy: abandon`
+  does.
+- `krm.hfl.dev/adopt-applied-hash`: the applied hash of the object that
+  managed the resource before. Where it matches, adopting a kind with
+  write-only fields writes nothing.
+- `kindtest.Relocation`: the relocation conformance steps for every kind
+  of a vendor (create, fence, release, adopt observed, manage, restart,
+  roll back, delete) on the fake API, checking that nothing is written.
+  A vendor repository calls it from a test, with its known gaps.
+- `--namespaces`: a manager that watches and reconciles only the
+  namespaces named, with a leader election of its own, so it can run per
+  tenant namespace with a namespaced Role.
+- `fake.Server.Snapshot`: a deep copy of what the fake API holds.
+
+### Changed
+
+- `krm.hfl.dev/adopt-id` naming a resource that is not there fails the
+  object (`NotFound`) instead of creating a new resource.
+- SQL object kinds (Snowflake) take `krm.hfl.dev/adopt-id`: an object
+  that names the existing object's ID reads it and alters only what
+  differs, where before it always ran CREATE, which refused the taken name.
+  The ID must still be the one the spec names.
+- `fake.Server.Calls` also counts each SQL statement by what it does
+  (`SQL CREATE`, `SQL CALL <procedure>`).
+- Deleting an object with `deletion-policy: abandon` no longer reads its
+  Connection, its Secret or the objects it refers to: none of them need
+  exist any more.
+
 ## [0.20.0] - 2026-12-03
 
 ### Added
