@@ -257,3 +257,20 @@ func TestFieldRefsResolveOnFirstReconcile(t *testing.T) {
 		t.Errorf("status.resolvedRefs = %v", rr)
 	}
 }
+
+// A reference never leaves the object's namespace: a Widget of the same
+// name in another tenant's namespace is not found, and a namespace in the
+// reference is not read. The object waits and sends nothing.
+func TestFieldRefsStayInTheNamespace(t *testing.T) {
+	gadget := obj("Gadget", "g", map[string]any{"name": "g1",
+		"fieldRefs": map[string]any{"widgetID": map[string]any{"kind": "Widget", "name": "w", "namespace": "team-b"}}})
+	other := obj("Widget", "w", map[string]any{"name": "w1"})
+	other.SetNamespace("team-b")
+	_ = unstructured.SetNestedField(other.Object, "w-123", "status", "id")
+	_ = unstructured.SetNestedSlice(other.Object, []any{map[string]any{"type": "Ready", "status": "True", "reason": "Created"}}, "status", "conditions")
+	e := newRefEnv(t, gadget, other)
+	_, reason, calls := e.reconcile("Gadget", "g")
+	if reason != reconciler.WaitingForReference || len(calls) != 0 {
+		t.Fatalf("reference to another namespace: reason %q, calls %v; want WaitingForReference and none", reason, calls)
+	}
+}

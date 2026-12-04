@@ -84,9 +84,11 @@ Capabilities:
 3. **Fence**: one annotation stops the source's controller writing.
 4. **Observe**: spec-against-API drift reported without writing.
 5. **Identity in status**: the ID adoption needs is in status.
-6. **Tenant identity**: a manager per namespace, no default credential,
-   credentials read by name through the namespace's own configuration,
-   endpoints limited.
+6. **Tenant identity**: no default or global credential; each object's
+   credential is read by name, uncached, through its own namespace's
+   configuration; references never leave the namespace; on hosted shards,
+   endpoints are limited. One trusted controller per provider serves every
+   tenant on a shard (see [Trust](#trust)).
 7. **Restart safety**: a reconcile after adoption, or after a restart, has
    no side effects.
 8. **Rollback**: the steps work back the other way.
@@ -99,33 +101,37 @@ where a kind's shape or a vendor's hooks differ.
 
 | Repository | Kinds | 1 Release | 2 Adopt | 3 Fence | 4 Observe | 5 Identity | 6 Tenant | 7 Restart | 8 Rollback |
 | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- |
-| krm-rest-runtime (all generated kinds) | | present | present | present | partial (a) | present | partial (b) | present | present |
-| anthropic-krm-extensions | 26 | present (f) | present (f) | present | present | present | partial (b) | present | present |
-| cloudflare-krm-extensions | 258 | present | present | present | present | present | partial (b) | present | present |
-| confluent-krm-extensions | 62 | present | present | present | partial: 1 kind (a) | present | partial (b) | present | present |
-| datadog-krm-extensions | 166 | present | present | present | partial: 1 kind (a) | present | partial (b) | present | present |
-| github-krm-extensions | 75 | present | present (c) | present | partial: 4 kinds (a) | present | partial (b) | present | present |
-| gitlab-krm-extensions | 141 | present | present | present | partial: 1 kind (a) | present | partial (b) | present | present |
-| grafana-krm-extensions | 111 | present | partial (d) | present | partial: 2 kinds (a) | present | partial (b) | partial (d) | partial (d) |
-| mongodbatlas-krm-extensions | 53 | present (e) | present | present | partial: 1 kind (a) | present | partial (b) | present | present |
-| okta-krm-extensions | 114 | present | present | present | partial: 3 kinds (a) | present | partial (b) | present | present |
-| pagerduty-krm-extensions | 46 | present | present | present | partial: 2 kinds (a) | present | partial (b) | present | present |
-| sentry-krm-extensions | 21 | present | present | present | partial: 1 kind (a) | present | partial (b) | present | present |
-| snowflake-krm-extensions | 112 | present | present | present | partial: 76 kinds (a) | present | partial (b) | present | present |
-| vault-krm-extensions | 117 | present | present | present | partial: 2 kinds (a) | present | partial (b) | present | present |
+| krm-rest-runtime (all generated kinds) | | present | present | present | partial (a) | present | present (b) | present | present |
+| anthropic-krm-extensions | 26 | present (f) | present (f) | present | present | present | present (b) | present | present |
+| cloudflare-krm-extensions | 258 | present | present | present | present | present | present (b) | present | present |
+| confluent-krm-extensions | 62 | present | present | present | partial: 1 kind (a) | present | present (b) | present | present |
+| datadog-krm-extensions | 166 | present | present | present | partial: 1 kind (a) | present | present (b) | present | present |
+| github-krm-extensions | 75 | present | present (c) | present | partial: 4 kinds (a) | present | present (b) | present | present |
+| gitlab-krm-extensions | 141 | present | present | present | partial: 1 kind (a) | present | present (b) | present | present |
+| grafana-krm-extensions | 111 | present | partial (d) | present | partial: 2 kinds (a) | present | present (b) | partial (d) | partial (d) |
+| mongodbatlas-krm-extensions | 53 | present (e) | present | present | partial: 1 kind (a) | present | present (b) | present | present |
+| okta-krm-extensions | 114 | present | present | present | partial: 3 kinds (a) | present | present (b) | present | present |
+| pagerduty-krm-extensions | 46 | present | present | present | partial: 2 kinds (a) | present | present (b) | present | present |
+| sentry-krm-extensions | 21 | present | present | present | partial: 1 kind (a) | present | present (b) | present | present |
+| snowflake-krm-extensions | 112 | present | present | present | partial: 76 kinds (a) | present | present (b) | present | present |
+| vault-krm-extensions | 117 | present | present | present | partial: 2 kinds (a) | present | present (b) | present | present |
 
 (a) Element, association, set and SQL kinds have no single read to
 compare, so `observe` answers `ObserveUnsupported`. They adopt straight
 into `manage`, which the conformance test shows writes nothing for every
 one of them; only the zero-diff report before cutover is missing.
 
-(b) Present in the runtime: Secrets are never cached and are read by name
-in the object's own namespace through its `Connection`; there is no
-cluster-wide default `Connection`; `--endpoints=public` and
-`--allowed-hosts` limit where a Connection may point; `--namespaces` runs
-a manager for some namespaces only, with a leader election of its own.
-Not yet: the repositories' install manifests deploy one manager for every
-namespace, with a ClusterRole.
+(b) Secrets are never cached, never listed or watched, and are read by
+name in the object's own namespace through its `Connection`
+(`TestSecretsAreNotCached`, `TestSecretsReadByNameInOwnNamespace`);
+`fieldRefs` resolve only in the object's namespace
+(`TestFieldRefsStayInTheNamespace`); there is no
+cluster-wide default `Connection`. A hosted shard runs each manager with
+`--endpoints=public` (and `--allowed-hosts` where a vendor has fixed
+hosts), so no tenant's `Connection` can reach the shard's own network;
+the default, `any`, is for a customer's own cluster, where a Connection may
+name a service inside it. `--namespaces` can still run a manager for some
+namespaces only; hosted shards do not need it (see [Trust](#trust)).
 
 (c) GitHub's secret kinds seal their value with a fresh nonce on every
 write, so without adopt-state's applied hash the destination writes each once
@@ -187,7 +193,8 @@ reconciler):
   `ComputeOrganizationSecurityPolicyAssociation` (none).
 - Tenant: namespaced mode runs a manager per `ConfigConnectorContext`
   with a namespaced cache and its own service account; cluster mode (the
-  default) is one identity.
+  default) is one identity for every tenant, so a hosted shard runs
+  namespaced mode.
 - Rollback: symmetric, but `ProjectDefaultServiceAccounts` keeps what to
   restore on delete in status, which does not move.
 
@@ -210,7 +217,8 @@ controller, which is built on it):
   `RolePolicyAttachment` and `TrafficSourceAttachment` (no ARN).
 - Tenant: an `ACKContext` runs a manager per namespace as that
   environment's role, Secrets read uncached; beside ACK's controller it
-  falls back to the controller's identity.
+  falls back to the controller's identity, which a hosted shard must not
+  have.
 - Restart: `s3` `Object` writes a new version on adoption (its etag is in
   status); Cloud Control types with write-only properties re-send them
   once; default tags that name a controller version differ between
@@ -231,24 +239,46 @@ controller, which is built on it):
 - Identity: `status.id` (the ARM ID) for ARM kinds; a data-plane URL or
   Graph ID for Key Vault and Entra kinds; none for database users.
 - Tenant: per-resource credential, then the namespace's `aso-credential`,
-  then the global credential; strict workload identity is opt-in.
+  then the global credential; a hosted shard sets no global credential
+  and turns strict workload identity on.
 - Rollback: the steps in reverse; nothing specific.
 
 ### Counts
 
-Over the 16 rows above (the runtime, 12 SaaS extensions, 3 cloud gap
+Over the 17 rows above (the runtime, 13 SaaS extensions, 3 cloud gap
 fillers):
 
 | Capability | present | partial | missing |
 | --- | ---: | ---: | ---: |
-| 1 Release | 16 | 0 | 0 |
-| 2 Adopt | 12 | 4 | 0 |
-| 3 Fence | 15 | 1 | 0 |
-| 4 Observe | 1 | 14 | 1 |
-| 5 Identity in status | 13 | 3 | 0 |
-| 6 Tenant identity | 0 | 16 | 0 |
-| 7 Restart safety | 12 | 4 | 0 |
-| 8 Rollback | 12 | 4 | 0 |
+| 1 Release | 17 | 0 | 0 |
+| 2 Adopt | 13 | 4 | 0 |
+| 3 Fence | 16 | 1 | 0 |
+| 4 Observe | 2 | 14 | 1 |
+| 5 Identity in status | 14 | 3 | 0 |
+| 6 Tenant identity | 14 | 3 | 0 |
+| 7 Restart safety | 13 | 4 | 0 |
+| 8 Rollback | 13 | 4 | 0 |
+
+## Trust
+
+A hosted shard runs only the curated set of controllers: this runtime's
+extensions, and the upstream operators (Config Connector, ACK, ASO) run on
+the vendors' behalf. Each provider has one controller on a shard, serving
+every tenant whose Component uses that provider version set. It is
+trusted to keep tenants apart in its own code, by the rules in (b) above,
+each held by a test; there is no controller, or manager, per tenant.
+
+A controller a customer uploads to the registry is listed in that
+customer's catalog, but runs only on the customer's own infrastructure,
+never on a hosted shard.
+
+What a hosted shard's install sets:
+
+- the runtime's managers: `--endpoints=public`, and `--allowed-hosts`
+  where the vendor's hosts are fixed;
+- Config Connector: namespaced mode;
+- ACK: an `ACKContext` per tenant namespace, and no controller identity;
+- ASO: no global credential, strict workload identity.
 
 ## How it is tested
 
