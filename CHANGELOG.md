@@ -20,6 +20,16 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Added
+
+- A hand-written kind's file may name its API group (`group: agents`), as
+  a SQL kind's may; else the group is still the longest Terraform type's
+  first word. For vendors whose type names start with a release stage
+  rather than an area (Anthropic's `anthropic_beta_agent`).
+- `descriptionSource` in vendor.yaml: what the report says field
+  descriptions come from, for a vendor with no OpenAPI spec. Unset, the
+  report reads as before.
+
 ## [0.21.0] - 2026-12-04
 
 ### Added

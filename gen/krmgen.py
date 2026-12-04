@@ -3023,8 +3023,11 @@ def main():
     st = DESC_STATS
     if st.get("fields"):
         described = st["openapi"]
+        # vendor.yaml descriptionSource: where a vendor with no OpenAPI spec
+        # takes them from (Anthropic: its Apache-2.0 provider's schema).
+        source = cfg.get("descriptionSource") or "from the OpenAPI spec (never from the Terraform provider: its prose is MPL-2.0)"
         lines[-2:-2] = [f"Field descriptions: {described} of {st['fields']} spec fields ({100 * described // st['fields']}%), "
-                        f"from the OpenAPI spec (never from the Terraform provider: its prose is MPL-2.0).", ""]
+                        f"{source}.", ""]
     for k in kinds:
         if k.get("unread"):
             api = f"`{k['update']['path']}` (never read)"
