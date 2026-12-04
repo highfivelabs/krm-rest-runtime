@@ -114,8 +114,9 @@ const (
 	// AnnDeletionPolicy says what deleting the object does to the
 	// resource: "abandon" leaves it (the finalizer goes, no delete is
 	// sent, and neither the Connection nor the objects it refers to need
-	// to exist); "delete", or none, deletes it. Any other value is a
-	// mistake, and the object is held (annotationErr).
+	// to exist); "delete", or none, deletes it, except on a protected kind
+	// (descriptor.Kind.Protect), which deletes only with "delete". Any
+	// other value is a mistake, and the object is held (annotationErr).
 	AnnDeletionPolicy = "krm.hfl.dev/deletion-policy"
 	// AnnReconcilePolicy says what the controller may do with the
 	// resource (relocate.go): "manage" (the default) reads and writes it;
@@ -209,6 +210,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if deleting {
 		if !controllerutil.ContainsFinalizer(obj, r.finalizer()) {
 			return ctrl.Result{}, nil
+		}
+		if r.Kind.Protect != "" && obj.GetAnnotations()[AnnDeletionPolicy] != DeletionPolicyDelete && !neverSynced(obj) {
+			return r.protected(ctx, obj, params)
 		}
 		specBody := func() (map[string]any, error) { return r.body(ctx, obj, spec) }
 		del := r.delete
@@ -1398,6 +1402,27 @@ func neverSynced(obj *unstructured.Unstructured) bool {
 	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
 	hash, _, _ := unstructured.NestedString(obj.Object, "status", "appliedHash")
 	return id == "" && hash == ""
+}
+
+// protected holds a protected kind's object that is being deleted without
+// krm.hfl.dev/deletion-policy: delete (descriptor.Kind.Protect): nothing is
+// sent, the finalizer stays, and Ready says what deleting would lose and how
+// to go on. Changing the annotation reconciles it again.
+func (r *Reconciler) protected(ctx context.Context, obj *unstructured.Unstructured, params map[string]string) (ctrl.Result, error) {
+	status, _, _ := unstructured.NestedMap(obj.Object, "status")
+	if status == nil {
+		status = map[string]any{}
+	}
+	if r.Kind.ID != nil && params[r.Kind.ID.Param] != "" {
+		status["id"] = params[r.Kind.ID.Param]
+	}
+	msg := fmt.Sprintf("deletion protection: %s Annotate %s: %s to delete it, or %s: abandon to leave it as it is.",
+		r.Kind.Protect, AnnDeletionPolicy, DeletionPolicyDelete, AnnDeletionPolicy)
+	status["conditions"] = []any{condition("Ready", metav1.ConditionFalse, "DeletionProtected", msg)}
+	if err := r.writeStatus(ctx, obj, status); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
 }
 
 func (r *Reconciler) writeStatus(ctx context.Context, obj *unstructured.Unstructured, status map[string]any) error {

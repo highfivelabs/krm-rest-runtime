@@ -204,11 +204,62 @@ func one(t *testing.T, f *descriptor.File, k *descriptor.Kind, vendor *rest.Vend
 		replaceSteps(t, api, k, spec, c, r, req, path, reconcile)
 	}
 
-	// 4. Delete.
+	// 3b. Gone though the API answers it (Read.GoneIf: an archived
+	// resource): made again, as after a delete outside Kubernetes.
+	if k.Shape == descriptor.CRUD && len(k.Read.GoneIf) > 0 && !strings.Contains(k.Read.GoneIf[0], ".") {
+		stored, _ = api.Get(path)
+		stored[k.Read.GoneIf[0]] = "2000-01-01T00:00:00Z"
+		got = reconcile("gone")
+		if again := storedPath(t, api, k, got, spec); again == path {
+			t.Fatalf("gone: %s set, and the object still names %s: not made again", k.Read.GoneIf[0], path)
+		} else {
+			path = again
+		}
+	}
+
+	// 4. Delete. A protected kind (Kind.Protect) first refuses: no call,
+	// the object stays, Ready False with reason DeletionProtected; then
+	// krm.hfl.dev/deletion-policy: delete lets it go.
 	got = &unstructured.Unstructured{}
 	got.SetGroupVersionKind(gvk)
 	_ = c.Get(ctx, req.NamespacedName, got)
-	if err := c.Delete(ctx, got); err != nil {
+	if k.Protect != "" {
+		if err := c.Delete(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		total := func() (n int) {
+			for _, c := range api.Calls {
+				n += c
+			}
+			return n
+		}
+		before := total()
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatalf("protected delete: reconcile: %v", err)
+		}
+		if n := total() - before; n != 0 {
+			t.Fatalf("protected delete: %d calls, want none: %v", n, api.Calls)
+		}
+		if err := c.Get(ctx, req.NamespacedName, got); err != nil {
+			t.Fatalf("protected delete: the object is gone: %v", err)
+		}
+		conds, _, _ := unstructured.NestedSlice(got.Object, "status", "conditions")
+		if len(conds) == 0 || conds[0].(map[string]any)["reason"] != "DeletionProtected" {
+			t.Fatalf("protected delete: want Ready False, DeletionProtected: %v", conds)
+		}
+		if _, still := api.Get(path); !still {
+			t.Fatalf("protected delete: %s was deleted", path)
+		}
+		ann := got.GetAnnotations()
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		ann[reconciler.AnnDeletionPolicy] = reconciler.DeletionPolicyDelete
+		got.SetAnnotations(ann)
+		if err := c.Update(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := c.Delete(ctx, got); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Reconcile(ctx, req); err != nil {

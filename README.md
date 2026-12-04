@@ -285,6 +285,17 @@ Beyond the shape, a descriptor can say:
   `/suites/bulk-delete` naming `{public_id}`), or the spec's own body
   (Grafana Asserts' DELETE lists the thresholds it removes). A delete that is
   not a DELETE leaves the resource gone unless the kind says it `stays`.
+- `protect`: deletion protection, as a Terraform provider's
+  `deletion_protection` that is on by default (Anthropic's workspaces,
+  agents and vaults: archiving one cannot be undone). It says what deleting
+  loses. Deleting the object sends nothing unless it carries
+  `krm.hfl.dev/deletion-policy: delete`; until then the object stays, Ready
+  False with reason `DeletionProtected`. `abandon` still releases it.
+- `read.goneIf`: fields whose being set means the resource is gone though
+  the API still answers it (an archived Anthropic resource's
+  `archived_at`, which its provider drops from state). Such a read counts
+  as not found: the controller makes the resource again, as after a delete
+  outside Kubernetes.
 - `delete.bodyEnvelope`, on an assoc: the undo's body is wrapped in this
   instead of the kind's `bodyEnvelope` (PagerDuty's `change_tags` makes a tag
   link with `{"add": [...]}` and undoes it with `{"remove": [...]}`).
