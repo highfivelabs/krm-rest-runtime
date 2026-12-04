@@ -159,6 +159,36 @@ func (s *Server) SQLRecords(kind string) []map[string]any {
 	return out
 }
 
+// StatementVerb is what a statement does: its first word, upper-cased
+// (CREATE, ALTER, SHOW, ...), and for a CALL the procedure called too
+// ("CALL SNOWFLAKE.POSTGRES.LIST_MIRRORS"), since a procedure may read or
+// write. Calls counts SQL statements under "SQL <verb>".
+func StatementVerb(stmt string) string {
+	f := strings.Fields(stmt)
+	if len(f) == 0 {
+		return ""
+	}
+	verb := strings.ToUpper(f[0])
+	if verb == "CALL" && len(f) > 1 {
+		proc, _, _ := strings.Cut(f[1], "(")
+		verb += " " + strings.ToUpper(proc)
+	}
+	return verb
+}
+
+// sqlSnapshot is what the SQL API holds, for Snapshot: each record's kind,
+// name and values.
+func (st *sqlState) snapshot() map[string]any {
+	out := map[string]any{}
+	if st == nil {
+		return out
+	}
+	for key, rec := range st.records {
+		out[key] = map[string]any{"kind": rec.kind.Kind, "id": rec.id, "vals": rec.vals}
+	}
+	return out
+}
+
 func (s *Server) serveSQL(w http.ResponseWriter, req *http.Request) bool {
 	st := s.sql
 	if st == nil {
@@ -178,6 +208,7 @@ func (s *Server) serveSQL(w http.ResponseWriter, req *http.Request) bool {
 			sqlFail(w, 422, "000008", "Actual statement count did not match the desired statement count.", "")
 			return true
 		}
+		s.Calls["SQL "+StatementVerb(body.Statement)]++
 		st.handles++
 		handle := fmt.Sprintf("01c0ffee-0000-4000-8000-%012d", st.handles)
 		status, resp, async := st.exec(body.Statement, handle, body.Warehouse)

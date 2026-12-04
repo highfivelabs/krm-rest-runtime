@@ -60,7 +60,7 @@ type settleState struct {
 
 func sqlStatusOf(obj *unstructured.Unstructured, hash string) sqlStatus {
 	st := sqlStatus{applied: appliedFields(obj), hash: hash}
-	st.appliedHash, _, _ = unstructured.NestedString(obj.Object, "status", "appliedHash")
+	st.appliedHash = lastApplied(obj)
 	if m, ok, _ := unstructured.NestedStringMap(obj.Object, "status", CreatedWith); ok {
 		st.createdWith = m
 	}
@@ -258,6 +258,8 @@ func (r *Reconciler) syncSQLSettle(ctx context.Context, sk *sqlapi.Kind, params 
 	if was != "" {
 		obs, err = sk.Read(ctx, body, id)
 		switch {
+		case errors.Is(err, rest.ErrNotFound) && adopting(ctx):
+			return nil, "", fmt.Errorf("read: %s, which %s names, is not there; nothing is created: %w", was, AnnAdoptID, err)
 		case errors.Is(err, rest.ErrNotFound):
 			was = "" // dropped outside Kubernetes: make it again
 		case err != nil:

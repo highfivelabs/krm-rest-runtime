@@ -5,15 +5,19 @@
 package manager
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"math"
 	"os"
+	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -44,14 +48,19 @@ type Options struct {
 // Connection may reach, under either. --max-response-bytes and
 // --request-timeout bound each request; --api-qps and --api-burst how many
 // are sent to one account (rest.Policy).
+//
+// --namespaces limits the manager to some namespaces: it watches and
+// reconciles objects only there, so it can run with a namespaced Role, one
+// manager per tenant namespace holding only that namespace's credential.
 func Main(o Options) {
-	var groups, metrics, probes, endpoints, allowed string
+	var groups, metrics, probes, endpoints, allowed, namespaces string
 	var leader bool
 	policy := rest.DefaultPolicy
 	flag.StringVar(&allowed, "allowed-hosts", "", "comma-separated hosts a Connection may reach, each a name or *.example.com (default: any the endpoint policy allows)")
 	flag.Float64Var(&policy.QPS, "api-qps", 0, "requests a second to one vendor account, across all controllers (0: the vendor's own rate, else 10; negative: no limit)")
 	flag.IntVar(&policy.Burst, "api-burst", 0, "requests to one vendor account at once (0: the vendor's own, else 20)")
 	flag.StringVar(&groups, "groups", "", "comma-separated API groups to run controllers for (default: all)")
+	flag.StringVar(&namespaces, "namespaces", "", "comma-separated namespaces to watch and reconcile (default: all)")
 	flag.StringVar(&metrics, "metrics-bind-address", ":8080", "metrics address")
 	flag.StringVar(&probes, "health-probe-bind-address", ":8081", "health probe address")
 	flag.BoolVar(&leader, "leader-elect", true, "enable leader election")
@@ -77,7 +86,7 @@ func Main(o Options) {
 	rest.DefaultPolicy = policy
 	ctrl.Log.Info("endpoint policy", "endpoints", e, "allowedHosts", policy.AllowedHosts, "maxResponseBytes", policy.MaxResponse(), "requestTimeout", policy.Timeout().String(), "apiQPS", policy.QPS, "apiBurst", policy.Burst)
 
-	if err := run(o, groups, metrics, probes, leader); err != nil {
+	if err := run(o, groups, metrics, probes, Namespaces(namespaces), leader); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -109,7 +118,22 @@ func Rate(v *rest.Vendor, qps float64, burst int) (float64, int) {
 	return qps, burst
 }
 
-func run(o Options, groups, metrics, probes string, leader bool) error {
+// Namespaces is the --namespaces list, trimmed, without empty entries or
+// repeats, sorted; nil for all.
+func Namespaces(list string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range strings.Split(list, ",") {
+		if n = strings.TrimSpace(n); n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func run(o Options, groups, metrics, probes string, namespaces []string, leader bool) error {
 	f, err := descriptor.Parse(o.Types)
 	if err != nil {
 		return fmt.Errorf("types.yaml: %w", err)
@@ -124,7 +148,7 @@ func run(o Options, groups, metrics, probes string, leader bool) error {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		return err
 	}
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), managerOptions(o, scheme, metrics, probes, leader))
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), managerOptions(o, scheme, metrics, probes, namespaces, leader))
 	if err != nil {
 		return err
 	}
@@ -136,7 +160,7 @@ func run(o Options, groups, metrics, probes string, leader bool) error {
 			return fmt.Errorf("%s: %w", k.GVK(), err)
 		}
 	}
-	ctrl.Log.Info("controllers registered", "vendor", o.Vendor.Name, "kinds", len(run), "draftsNotRun", len(drafts))
+	ctrl.Log.Info("controllers registered", "vendor", o.Vendor.Name, "kinds", len(run), "draftsNotRun", len(drafts), "namespaces", namespaces)
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return err
 	}
@@ -150,14 +174,26 @@ func run(o Options, groups, metrics, probes string, leader bool) error {
 // reconciler reads each by name, in the namespace of the object that names
 // it, from the API server, so the manager neither lists nor watches
 // Secrets, and needs only get (and create and update, for writeSecretRef)
-// on them.
-func managerOptions(o Options, scheme *runtime.Scheme, metrics, probes string, leader bool) ctrl.Options {
+// on them. With namespaces, it watches only those, and its leader election
+// is its own: managers for other namespaces do not wait on it.
+func managerOptions(o Options, scheme *runtime.Scheme, metrics, probes string, namespaces []string, leader bool) ctrl.Options {
+	id := o.Vendor.Name + "-krm-extensions.hfl.dev"
+	var c cache.Options
+	if len(namespaces) > 0 {
+		c.DefaultNamespaces = map[string]cache.Config{}
+		for _, n := range namespaces {
+			c.DefaultNamespaces[n] = cache.Config{}
+		}
+		sum := sha256.Sum256([]byte(strings.Join(namespaces, ",")))
+		id = hex.EncodeToString(sum[:6]) + "." + id
+	}
 	return ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: metrics},
 		HealthProbeBindAddress: probes,
 		LeaderElection:         leader,
-		LeaderElectionID:       o.Vendor.Name + "-krm-extensions.hfl.dev",
+		LeaderElectionID:       id,
+		Cache:                  c,
 		Client:                 client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 	}
 }

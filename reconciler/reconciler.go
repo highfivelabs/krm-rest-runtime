@@ -112,9 +112,24 @@ const (
 	// none: it is read before it is written.
 	AnnAdoptID = "krm.hfl.dev/adopt-id"
 	// AnnDeletionPolicy "abandon" leaves the resource when the object is
-	// deleted: the finalizer goes, no delete is sent. Anything else, or
-	// none, deletes it (the default).
+	// deleted: the finalizer goes, no delete is sent, and neither the
+	// Connection nor the objects it refers to need to exist. Anything
+	// else, or none, deletes it (the default).
 	AnnDeletionPolicy = "krm.hfl.dev/deletion-policy"
+	// AnnReconcilePolicy says what the controller may do with the
+	// resource (relocate.go): "manage" (the default, also for an unknown
+	// value) reads and writes it; "observe" only reads it and reports how
+	// the spec differs (status.drift); "pause" sends nothing at all. An
+	// object that is observed or paused is never deleted in the API: its
+	// deletion releases the resource, as abandon does.
+	AnnReconcilePolicy = "krm.hfl.dev/reconcile-policy"
+	// AnnAdoptAppliedHash is the status.appliedHash of the object that
+	// managed the resource before (on another cluster). Where it equals
+	// this object's own hash, what was last written is what this spec
+	// would write, so fields the API never returns (write-only) need not
+	// be written again on adoption. Read while status.appliedHash is
+	// empty.
+	AnnAdoptAppliedHash = "krm.hfl.dev/adopt-applied-hash"
 )
 
 // SetupWithManager registers the controller.
@@ -143,6 +158,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		spec = map[string]any{}
 	}
 	deleting := !obj.GetDeletionTimestamp().IsZero()
+	policy := ReconcilePolicyOf(obj)
+	if deleting && (obj.GetAnnotations()[AnnDeletionPolicy] == "abandon" || policy != PolicyManage) {
+		// Released: nothing is sent, so nothing it needs (the Connection,
+		// the objects it refers to) has to be there any more.
+		if controllerutil.RemoveFinalizer(obj, r.finalizer()) {
+			return ctrl.Result{}, r.Client.Update(ctx, obj)
+		}
+		return ctrl.Result{}, nil
+	}
+	if policy == PolicyPause {
+		return r.paused(ctx, obj)
+	}
 	resolved, err := r.resolveRefs(ctx, obj, spec, deleting)
 	if err != nil {
 		var w *waitErr
@@ -170,10 +197,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if deleting {
 		if !controllerutil.ContainsFinalizer(obj, r.finalizer()) {
 			return ctrl.Result{}, nil
-		}
-		if obj.GetAnnotations()[AnnDeletionPolicy] == "abandon" {
-			controllerutil.RemoveFinalizer(obj, r.finalizer())
-			return ctrl.Result{}, r.Client.Update(ctx, obj)
 		}
 		specBody := func() (map[string]any, error) { return r.body(ctx, obj, spec) }
 		del := r.delete
@@ -225,6 +248,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		controllerutil.RemoveFinalizer(obj, r.finalizer())
 		return ctrl.Result{}, r.Client.Update(ctx, obj)
 	}
+	if policy == PolicyObserve {
+		// Read only: no finalizer (its deletion releases it), no hooks
+		// (they prepare a write), no write.
+		return r.observe(ctx, api, obj, params, spec, resolved)
+	}
 	if controllerutil.AddFinalizer(obj, r.finalizer()) {
 		if err := r.Client.Update(ctx, obj); err != nil {
 			return ctrl.Result{}, err
@@ -259,6 +287,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	prev, _, _ := unstructured.NestedString(obj.Object, "status", "appliedHash")
+	// What was last written, as far as this object knows: its own last
+	// write, else (adopted) the hash the object it took over from had.
+	same := hash == lastApplied(obj)
 	var want any // the state the spec asks for (Kind.State), set by its call, never sent in a body
 	if st := r.Kind.State; st != nil {
 		want = body[st.Field]
@@ -274,11 +305,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case r.Kind.Shape == descriptor.SetShape:
 		observed, action, err = r.syncSet(ctx, api, params, body, applied(obj), prev == "")
 	case r.Kind.Unread != "":
-		observed, action, err = r.syncUnread(ctx, api, params, body, hash == prev, prev == "", applied(obj))
+		observed, action, err = r.syncUnread(ctx, api, params, body, same, prev == "", applied(obj))
 	case r.Kind.SQL != nil:
-		observed, action, err = r.syncSQL(ctx, api, params, body, applied(obj), sqlStatusOf(obj, hash))
+		observed, action, err = r.syncSQL(withAdopting(ctx, obj), api, params, body, applied(obj), sqlStatusOf(obj, hash))
 	default:
-		observed, action, err = r.sync(ctx, api, params, body, hash == prev, replaceOK)
+		observed, action, err = r.sync(withAdopting(ctx, obj), api, params, body, same, replaceOK)
 		if err == nil && r.Kind.State != nil {
 			observed, action, err = r.syncState(ctx, api, params, want, body, observed, action)
 		}
@@ -455,6 +486,11 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		// Gone: find it again.
 		delete(params, k.ID.Param)
 		return r.sync(ctx, api, params, body, false, replaceOK)
+	case errors.Is(err, rest.ErrNotFound) && k.Shape == descriptor.CRUD && adopting(ctx):
+		// Named by krm.hfl.dev/adopt-id, and not there: adopting never
+		// makes one, which would be a second resource beside the one the
+		// object was meant to take over.
+		return nil, "", fmt.Errorf("read: the %s krm.hfl.dev/adopt-id names (%s) is not there; nothing is created: %w", k.Kind, readPath, err)
 	case errors.Is(err, rest.ErrNotFound) && k.Shape == descriptor.CRUD:
 		// Deleted outside Kubernetes: create it again.
 		delete(params, k.ID.Param)
@@ -1129,6 +1165,9 @@ func (r *Reconciler) params(obj *unstructured.Unstructured, spec map[string]any)
 	}
 	if r.Kind.SQL != nil {
 		if id, _, _ := unstructured.NestedString(obj.Object, "status", "id"); id != "" {
+			out[sqlIDKey] = id
+		} else if id := obj.GetAnnotations()[AnnAdoptID]; id != "" {
+			// Taken over on purpose: the spec must still name it (syncSQL).
 			out[sqlIDKey] = id
 		}
 	}

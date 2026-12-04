@@ -961,18 +961,36 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   in its hand-written vendor.go.
 - Errors the API calls the caller's fault (4xx but 429) are not retried
   until the spec changes or the next resync.
-- Two annotations, on any kind, let an object take over a resource that
-  exists already without making or deleting anything (a Terraform offramp):
+- Four annotations, on any kind, let an object take over a resource that
+  exists already, or hand it on, without making or deleting anything (a
+  Terraform offramp, or moving a resource between clusters:
+  [docs/relocation.md](docs/relocation.md)):
   - `krm.hfl.dev/adopt-id: <id>` names the resource a CRUD kind's object
     stands for, by the ID `status.id` would hold. While `status.id` is
     empty the first reconcile reads the resource by it instead of creating
     one, records it in `status.id`, and writes only what the spec changes
-    (nothing, when the spec is the resource). Upsert and settings kinds,
-    whose path is all spec fields, need none: they are read before they are
-    written.
+    (nothing, when the spec is the resource). When nothing is at that ID
+    the object fails (`NotFound`) and nothing is created. Upsert and
+    settings kinds, whose path is all spec fields, need none: they are read
+    before they are written.
+  - `krm.hfl.dev/adopt-applied-hash: <hash>` is the `status.appliedHash` of
+    the object that managed the resource before. Where it equals the new
+    object's own, the fields no read returns (write-only ones, such as a
+    secret's value) are known to hold what the spec says, and are not
+    written again on adoption.
   - `krm.hfl.dev/deletion-policy: abandon` leaves the resource when the
-    object is deleted: the finalizer goes, no delete is sent. Anything
-    else, or none, deletes it.
+    object is deleted: the finalizer goes, no delete is sent, and the
+    Connection and the objects it refers to need not exist any more.
+    Anything else, or none, deletes it.
+  - `krm.hfl.dev/reconcile-policy` is what the controller may do:
+    `manage` (the default; an unknown value too) reads and writes;
+    `observe` only reads, and lists in `status.drift` each spec field the
+    API holds differently and in `status.unverifiable` each one no read can
+    show, Ready only when both are empty; `pause` sends nothing at all and
+    adds a `Paused` condition, leaving the rest of the status as it was.
+    An observed or paused object is never deleted in the API: deleting it
+    releases the resource, as abandon does. Observe is not supported for
+    element, association, set and SQL kinds (`ObserveUnsupported`).
 
 ## Manager flags
 
@@ -981,6 +999,7 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 | Flag | Default | What |
 | --- | --- | --- |
 | `--groups` | all | comma-separated API groups to run controllers for |
+| `--namespaces` | all | comma-separated namespaces to watch and reconcile: a manager per tenant namespace, with a namespaced Role, holds only that namespace's credentials |
 | `--endpoints` | `any` | the endpoint policy: which hosts a Connection may reach (below) |
 | `--allowed-hosts` | none | the only hosts a Connection may reach, comma-separated: a name, or `*.example.com` for any name under it (below) |
 | `--api-qps` | `0` | requests a second to one vendor account, across all controllers. `0`: the vendor's own rate (`rest.Vendor.RateLimit`), else 10. Negative: no limit ("Rate limits" below) |
