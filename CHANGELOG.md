@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-04
+
 ### Added
 
 - `protect` on a kind: deletion protection, for a Terraform provider's
