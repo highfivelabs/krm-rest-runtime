@@ -995,7 +995,8 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   - `krm.hfl.dev/deletion-policy: abandon` leaves the resource when the
     object is deleted: the finalizer goes, no delete is sent, and the
     Connection and the objects it refers to need not exist any more.
-    `delete`, or none, deletes it.
+    `delete`, or none, deletes it, except on a protected kind
+    (`protect`), which deletes only with `delete`.
   - `krm.hfl.dev/reconcile-policy` is what the controller may do:
     `manage` (the default) reads and writes;
     `observe` only reads, and lists in `status.drift` each spec field the
