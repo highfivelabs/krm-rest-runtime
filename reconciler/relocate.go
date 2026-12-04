@@ -10,8 +10,9 @@ package reconciler
 //  2. Release it: krm.hfl.dev/deletion-policy: abandon, then delete the
 //     object. No delete is sent.
 //  3. Adopt it on the destination, observed first: the same spec with
-//     krm.hfl.dev/adopt-id (the source's status.id), its status.appliedHash
-//     as krm.hfl.dev/adopt-applied-hash, and reconcile-policy: observe.
+//     krm.hfl.dev/adopt-id (the source's status.id), krm.hfl.dev/adopt-state
+//     ({"appliedHash": the source's status.appliedHash}), and
+//     reconcile-policy: observe.
 //     The resource is read, never written; status.drift lists each spec
 //     field the API holds differently, status.unverifiable each one a read
 //     cannot show (write-only), and Ready is True only when both are empty.
@@ -22,6 +23,7 @@ package reconciler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -47,30 +49,96 @@ const (
 	// DriftStatus lists the spec's fields the API holds differently.
 	DriftStatus = "drift"
 	// UnverifiableStatus lists the spec's fields a read cannot show
-	// (write-only), which only adopt-applied-hash can vouch for.
+	// (write-only), which only adopt-state's appliedHash can vouch for.
 	UnverifiableStatus = "unverifiable"
 )
 
-// ReconcilePolicyOf is the object's reconcile policy: PolicyManage unless
-// it names observe or pause. An unknown value manages, as none does: the
-// annotation only ever takes rights away, so a typo cannot release or
-// pause a resource by surprise, and every value is in the docs.
+// ReconcilePolicyOf is the object's reconcile policy: PolicyManage when it
+// has none. A value it does not know pauses: a mistake must not write
+// (annotationErr says which).
 func ReconcilePolicyOf(obj *unstructured.Unstructured) string {
 	switch p := obj.GetAnnotations()[AnnReconcilePolicy]; p {
-	case PolicyObserve, PolicyPause:
+	case "", PolicyManage:
+		return PolicyManage
+	case PolicyObserve:
 		return p
 	}
-	return PolicyManage
+	return PolicyPause
+}
+
+// annotationErr says what is wrong with the object's policy annotations,
+// if anything. A value the controller does not know ("abandn", "Pause") is
+// a mistake, and guessing would be worse: one reading deletes a resource
+// or writes to it, the other leaves it behind. So the object is held
+// instead, and its status says why.
+func annotationErr(obj *unstructured.Unstructured) error {
+	ann := obj.GetAnnotations()
+	switch v := ann[AnnDeletionPolicy]; v {
+	case "", DeletionPolicyAbandon, DeletionPolicyDelete:
+	default:
+		return fmt.Errorf("%s is %q: it can be %s or %s", AnnDeletionPolicy, v, DeletionPolicyAbandon, DeletionPolicyDelete)
+	}
+	switch v := ann[AnnReconcilePolicy]; v {
+	case "", PolicyManage, PolicyObserve, PolicyPause:
+	default:
+		return fmt.Errorf("%s is %q: it can be %s, %s or %s", AnnReconcilePolicy, v, PolicyManage, PolicyObserve, PolicyPause)
+	}
+	if _, err := adoptState(obj); err != nil {
+		return err
+	}
+	return nil
+}
+
+// adoptedState is what krm.hfl.dev/adopt-state carries: the status fields
+// of the object that managed the resource before, which a read cannot show.
+// Fields it does not name are left alone, so a newer mover can carry more.
+type adoptedState struct {
+	// AppliedHash is the source's status.appliedHash. Where it equals this
+	// object's own hash, what was last written is what this spec would
+	// write, so fields the API never returns (write-only) need not be
+	// written again on adoption.
+	AppliedHash string `json:"appliedHash,omitempty"`
+}
+
+func adoptState(obj *unstructured.Unstructured) (adoptedState, error) {
+	var s adoptedState
+	v := obj.GetAnnotations()[AnnAdoptState]
+	if v == "" {
+		return s, nil
+	}
+	if err := json.Unmarshal([]byte(v), &s); err != nil {
+		return s, fmt.Errorf("%s is not a JSON object of status fields: %w", AnnAdoptState, err)
+	}
+	return s, nil
+}
+
+// AdoptAnnotations are the annotations an object on another cluster needs
+// to take over src's resource: adopt-id from its status.id, and
+// adopt-state from the status fields a read cannot show. A mover copies
+// them with the spec; the reconcile policy is its own choice.
+func AdoptAnnotations(src *unstructured.Unstructured) map[string]string {
+	ann := map[string]string{}
+	if id, _, _ := unstructured.NestedString(src.Object, "status", "id"); id != "" {
+		ann[AnnAdoptID] = id
+	}
+	var s adoptedState
+	s.AppliedHash, _, _ = unstructured.NestedString(src.Object, "status", "appliedHash")
+	if s != (adoptedState{}) {
+		b, _ := json.Marshal(s)
+		ann[AnnAdoptState] = string(b)
+	}
+	return ann
 }
 
 // lastApplied is the hash of what was last written for the object: its
-// status.appliedHash, else, before its first write, the adopt-applied-hash
-// it was given.
+// status.appliedHash, else, before its first write, the appliedHash its
+// adopt-state carries.
 func lastApplied(obj *unstructured.Unstructured) string {
 	if h, _, _ := unstructured.NestedString(obj.Object, "status", "appliedHash"); h != "" {
 		return h
 	}
-	return obj.GetAnnotations()[AnnAdoptAppliedHash]
+	s, _ := adoptState(obj)
+	return s.AppliedHash
 }
 
 type adoptingKey struct{}
@@ -90,10 +158,10 @@ func adopting(ctx context.Context) bool {
 	return v
 }
 
-// paused records that the object is fenced: no call of any kind is made,
-// and the rest of its status (its Ready condition, its ID) is left as the
-// last reconcile wrote it.
-func (r *Reconciler) paused(ctx context.Context, obj *unstructured.Unstructured) (ctrl.Result, error) {
+// paused records that the object is fenced, and why: no call of any kind
+// is made, and the rest of its status (its Ready condition, its ID) is
+// left as the last reconcile wrote it.
+func (r *Reconciler) paused(ctx context.Context, obj *unstructured.Unstructured, reason, msg string) (ctrl.Result, error) {
 	status, _, _ := unstructured.NestedMap(obj.Object, "status")
 	if status == nil {
 		status = map[string]any{}
@@ -102,15 +170,14 @@ func (r *Reconciler) paused(ctx context.Context, obj *unstructured.Unstructured)
 	kept := make([]any, 0, len(conds)+1)
 	for _, c := range conds {
 		if m, _ := c.(map[string]any); m != nil && m["type"] == "Paused" {
-			if m["status"] == string(metav1.ConditionTrue) {
+			if m["status"] == string(metav1.ConditionTrue) && m["reason"] == reason && m["message"] == msg {
 				return ctrl.Result{}, nil // recorded already: nothing to write
 			}
 			continue
 		}
 		kept = append(kept, c)
 	}
-	p := condition("Paused", metav1.ConditionTrue, "ReconcilePolicyPause",
-		AnnReconcilePolicy+" is pause: nothing is read or written until it is removed")
+	p := condition("Paused", metav1.ConditionTrue, reason, msg)
 	status["conditions"] = append(kept, p)
 	return ctrl.Result{}, r.writeStatus(ctx, obj, status)
 }
@@ -237,7 +304,7 @@ func (r *Reconciler) observed(ctx context.Context, obj *unstructured.Unstructure
 			StatusMessage("the API holds these spec fields differently: spec."+strings.Join(drift, ", spec.")))
 	case len(unseen) > 0:
 		cond = condition("Ready", metav1.ConditionFalse, "Unverifiable",
-			StatusMessage("a read cannot show these spec fields, and no "+AnnAdoptAppliedHash+" vouches for them: spec."+strings.Join(unseen, ", spec.")))
+			StatusMessage("a read cannot show these spec fields, and no appliedHash in "+AnnAdoptState+" vouches for them: spec."+strings.Join(unseen, ", spec.")))
 	}
 	status["conditions"] = []any{cond}
 	if err := r.writeStatus(ctx, obj, status); err != nil {

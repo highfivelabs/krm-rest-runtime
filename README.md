@@ -974,17 +974,19 @@ gone (remove its `draftNotes` entry; generation says so). Then run
     the object fails (`NotFound`) and nothing is created. Upsert and
     settings kinds, whose path is all spec fields, need none: they are read
     before they are written.
-  - `krm.hfl.dev/adopt-applied-hash: <hash>` is the `status.appliedHash` of
-    the object that managed the resource before. Where it equals the new
+  - `krm.hfl.dev/adopt-state: {"appliedHash": "<hash>"}` carries the
+    status fields of the object that managed the resource before that a
+    read cannot show; whatever moves the resource writes it
+    (`reconciler.AdoptAnnotations`). Where the applied hash equals the new
     object's own, the fields no read returns (write-only ones, such as a
     secret's value) are known to hold what the spec says, and are not
     written again on adoption.
   - `krm.hfl.dev/deletion-policy: abandon` leaves the resource when the
     object is deleted: the finalizer goes, no delete is sent, and the
     Connection and the objects it refers to need not exist any more.
-    Anything else, or none, deletes it.
+    `delete`, or none, deletes it.
   - `krm.hfl.dev/reconcile-policy` is what the controller may do:
-    `manage` (the default; an unknown value too) reads and writes;
+    `manage` (the default) reads and writes;
     `observe` only reads, and lists in `status.drift` each spec field the
     API holds differently and in `status.unverifiable` each one no read can
     show, Ready only when both are empty; `pause` sends nothing at all and
@@ -992,6 +994,10 @@ gone (remove its `draftNotes` entry; generation says so). Then run
     An observed or paused object is never deleted in the API: deleting it
     releases the resource, as abandon does. Observe is not supported for
     element, association, set and SQL kinds (`ObserveUnsupported`).
+  - A value the controller does not know in any of these (`abandn`,
+    `Pause`) is never guessed at: the object sends nothing, its deletion
+    waits, and a `Paused` condition (reason `InvalidAnnotation`) names the
+    value until it is fixed.
 
 ## Manager flags
 

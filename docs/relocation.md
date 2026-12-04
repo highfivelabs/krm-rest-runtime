@@ -26,12 +26,15 @@ the destination takes over.
    with:
    - `krm.hfl.dev/adopt-id`: the source's `status.id` (kinds without an
      ID, whose path is all spec fields, need none);
-   - `krm.hfl.dev/adopt-applied-hash`: the source's `status.appliedHash`;
+   - `krm.hfl.dev/adopt-state`: `{"appliedHash": "<the source's status.appliedHash>"}`;
    - `krm.hfl.dev/reconcile-policy: observe`.
+
+   `reconciler.AdoptAnnotations(source)` builds the first two from the
+   source object.
 
    The resource is read and never written. `status.drift` lists each spec
    field the API holds differently; `status.unverifiable` lists each one
-   no read can show (write-only fields), unless the applied hash vouches
+   no read can show (write-only fields), unless adopt-state's applied hash vouches
    that they are what was last written. `Ready` is `True` (reason
    `Observed`) only when both lists are empty. This is the zero-diff
    proof: until it holds, nothing has been written and the move can be
@@ -54,10 +57,15 @@ has no secret to give its consumers.
 
 | Annotation | Values | Read |
 | --- | --- | --- |
-| `krm.hfl.dev/deletion-policy` | `abandon`; anything else deletes | on deletion |
-| `krm.hfl.dev/reconcile-policy` | `manage` (default; an unknown value too), `observe`, `pause` | every reconcile |
+| `krm.hfl.dev/deletion-policy` | `abandon`, or `delete` (the default) | on deletion |
+| `krm.hfl.dev/reconcile-policy` | `manage` (the default), `observe`, `pause` | every reconcile |
 | `krm.hfl.dev/adopt-id` | the resource's ID, as `status.id` holds it | while `status.id` is empty |
-| `krm.hfl.dev/adopt-applied-hash` | the previous object's `status.appliedHash` | while `status.appliedHash` is empty |
+| `krm.hfl.dev/adopt-state` | a JSON object of the previous object's status fields a read cannot show: `appliedHash` | while `status.appliedHash` is empty |
+
+A value the controller does not know (`abandn`, `Pause`, adopt-state that
+is not JSON) is never guessed at: the object sends nothing, its deletion
+waits, and a `Paused` condition (reason `InvalidAnnotation`) names the
+value. Fixing the annotation lets it carry on.
 
 The upstream-based extensions use their upstream's own annotations (below).
 
@@ -119,7 +127,7 @@ Not yet: the repositories' install manifests deploy one manager for every
 namespace, with a ClusterRole.
 
 (c) GitHub's secret kinds seal their value with a fresh nonce on every
-write, so without `adopt-applied-hash` the destination writes each once
+write, so without adopt-state's applied hash the destination writes each once
 (the same value). With it, nothing.
 
 (d) The three rotating-token kinds (`CloudAccessPolicyRotatingToken`,

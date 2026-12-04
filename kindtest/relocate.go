@@ -50,8 +50,8 @@ const NotObservable = "observe-only is not supported for this shape"
 //  2. A: fence (reconcile-policy: pause): no call of any kind.
 //  3. A: release (deletion-policy: abandon) and delete: no call; the
 //     object goes.
-//  4. B: adopt, observed (adopt-id from A's status.id, adopt-applied-hash
-//     from its status.appliedHash): Ready, no drift, nothing written.
+//  4. B: adopt, observed (reconciler.AdoptAnnotations of A: adopt-id and
+//     adopt-state): Ready, no drift, nothing written.
 //  5. B: manage, reconciled twice (a restart): Ready, nothing written.
 //  6. Roll back: B fenced and released, A adopts again the same way.
 //  7. A: delete: the resource goes, as for any object.
@@ -358,13 +358,7 @@ func relocate(t *testing.T, f *descriptor.File, k *descriptor.Kind, vendor *rest
 		w.none(t, leg+": release", m)
 
 		// 4. Adopted, observed first.
-		ann := map[string]string{}
-		if id, _, _ := unstructured.NestedString(src.Object, "status", "id"); id != "" {
-			ann[reconciler.AnnAdoptID] = id
-		}
-		if h, _, _ := unstructured.NestedString(src.Object, "status", "appliedHash"); h != "" {
-			ann[reconciler.AnnAdoptAppliedHash] = h
-		}
+		ann := reconciler.AdoptAnnotations(src)
 		if observable {
 			ann[reconciler.AnnReconcilePolicy] = reconciler.PolicyObserve
 		}
