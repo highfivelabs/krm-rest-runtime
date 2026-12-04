@@ -236,8 +236,22 @@ func redactText(s string, keep *keeper) string {
 // text. Text with nothing to redact is returned as it was.
 func Redact(text string) string { return redactExcept(text, nil) }
 
-// redactExcept is Redact, leaving values keep says are identifiers.
+// redactExcept is Redact, leaving values keep says are identifiers. It
+// redacts until nothing changes, so redacting its output again gives the
+// same: one pass can leave text that a second reads differently (a secret
+// cut short at a mark in text that was not JSON, and is once redacted).
 func redactExcept(text string, keep *keeper) string {
+	for range 8 {
+		out := redactOnce(text, keep)
+		if out == text {
+			break
+		}
+		text = out
+	}
+	return text
+}
+
+func redactOnce(text string, keep *keeper) string {
 	t := strings.TrimSpace(text)
 	if t == "" {
 		return text
@@ -444,16 +458,12 @@ func redactQuery(q string, keep *keeper) string {
 		// padding) has it there. Names and values are read both as written
 		// and unescaped: a "%" before a credential may unescape into part
 		// of it ("%dd" of "%ddapp_...") or not be valid escaping ("%xo").
+		// What is redacted from the unescaped text is escaped again, so the
+		// form reads the same ("+" stays a space).
 		name := k
-		for _, dk := range []string{k, unescapeOr(k)} {
-			if keep.keeps(dk) {
-				continue
-			}
-			if out := redactText(dk, keep); out != dk {
-				name = out
-				parts[i] = name + "=" + v
-				break
-			}
+		if out, ok := redactEscaped(k, keep); ok {
+			name = out
+			parts[i] = name + "=" + v
 		}
 		if keep.keeps(dv) {
 			continue
@@ -463,14 +473,40 @@ func redactQuery(q string, keep *keeper) string {
 			keep.took(dv)
 			parts[i] = name + "=" + Redacted
 		default:
-			if out := redactText(dv, keep); out != dv {
-				parts[i] = name + "=" + out
-			} else if out := redactText(v, keep); out != v {
+			if out, ok := redactEscaped(v, keep); ok {
 				parts[i] = name + "=" + out
 			}
 		}
 	}
 	return strings.Join(parts, "&")
+}
+
+// redactEscaped redacts a form's name or value as written, or else
+// unescaped and escaped again around the placeholders it put in; it says
+// whether it changed anything.
+func redactEscaped(s string, keep *keeper) (string, bool) {
+	if !keep.keeps(s) {
+		if out := redactText(s, keep); out != s {
+			return out, true
+		}
+	}
+	d := unescapeOr(s)
+	if d == s || keep.keeps(d) {
+		return s, false
+	}
+	out := redactText(d, keep)
+	if out == d {
+		return s, false
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range placeholderRE.FindAllStringIndex(out, -1) {
+		b.WriteString(url.QueryEscape(out[last:m[0]]))
+		b.WriteString(out[m[0]:m[1]])
+		last = m[1]
+	}
+	b.WriteString(url.QueryEscape(out[last:]))
+	return b.String(), true
 }
 
 // unescapeOr is s query-unescaped, or s as it is where it is not valid

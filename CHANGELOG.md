@@ -67,6 +67,13 @@ in the pull requests (#1 to #34).
 - Redaction of text that starts with a JSON value and goes on
   (`{}<token>`, two JSON values) left what followed the value as it was,
   or dropped it. Such text is redacted as prose (HFL-1033).
+- Redacting a cassette's text twice now gives what redacting it once did.
+  One pass could leave text that a second pass read differently, so the
+  second redacted more: a form value whose unescaped reading (`+` is a
+  space) holds another URL, or a secret cut short at a mark in text that
+  was not JSON until redacted. Redaction now repeats until nothing changes,
+  and a form value redacted in its unescaped reading is escaped again.
+  Found by `FuzzRedact` (HFL-1033).
 
 ## [0.20.0] - 2026-12-03
 
