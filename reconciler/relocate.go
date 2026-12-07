@@ -98,6 +98,16 @@ type adoptedState struct {
 	// write, so fields the API never returns (write-only) need not be
 	// written again on adoption.
 	AppliedHash string `json:"appliedHash,omitempty"`
+	// Rotation is a rotating token's schedule (descriptor.Rotate): the
+	// source's status.rotation.expiresAt. With it the adopted token is
+	// replaced when the source would have replaced it, not at once. The
+	// tokens the source still had to retire are not carried: deleting them
+	// would be a write on adoption.
+	Rotation *adoptedRotation `json:"rotation,omitempty"`
+}
+
+type adoptedRotation struct {
+	ExpiresAt string `json:"expiresAt,omitempty"`
 }
 
 func adoptState(obj *unstructured.Unstructured) (adoptedState, error) {
@@ -123,6 +133,9 @@ func AdoptAnnotations(src *unstructured.Unstructured) map[string]string {
 	}
 	var s adoptedState
 	s.AppliedHash, _, _ = unstructured.NestedString(src.Object, "status", "appliedHash")
+	if exp, _, _ := unstructured.NestedString(src.Object, "status", RotationStatus, "expiresAt"); exp != "" {
+		s.Rotation = &adoptedRotation{ExpiresAt: exp}
+	}
 	if s != (adoptedState{}) {
 		b, _ := json.Marshal(s)
 		ann[AnnAdoptState] = string(b)
@@ -182,9 +195,12 @@ func (r *Reconciler) paused(ctx context.Context, obj *unstructured.Unstructured,
 	return ctrl.Result{}, r.writeStatus(ctx, obj, status)
 }
 
-// errObserveUnsupported: the kind has no single read an observed object
-// can be compared with.
-var errObserveUnsupported = errors.New("this kind cannot be observed: it has no read that answers the whole resource")
+// observedBySync reports whether k is observed by running its own sync
+// with only its reads sent (observe_shapes.go): an Element, Assoc, Set or
+// SQL kind, which has no single read that answers the whole resource.
+func observedBySync(k *descriptor.Kind) bool {
+	return k.Element != nil || k.Shape == descriptor.Assoc || k.Shape == descriptor.SetShape || k.SQL != nil
+}
 
 // observe reads the resource and reports how the spec differs from it,
 // writing nothing.
@@ -212,8 +228,8 @@ func (r *Reconciler) observe(ctx context.Context, api *rest.Client, obj *unstruc
 			return r.observed(ctx, obj, params, nil, nil, sortedFields(body))
 		}
 		return r.observed(ctx, obj, params, applied(obj), nil, nil)
-	case k.Element != nil, k.Shape == descriptor.Assoc, k.Shape == descriptor.SetShape, k.SQL != nil:
-		return r.fail(ctx, obj, "ObserveUnsupported", errObserveUnsupported, params)
+	case observedBySync(k):
+		return r.observeBySync(ctx, api, obj, params, spec, resolved)
 	}
 	if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" {
 		var id string
@@ -276,7 +292,7 @@ func (r *Reconciler) observe(ctx context.Context, api *rest.Client, obj *unstruc
 func (r *Reconciler) observed(ctx context.Context, obj *unstructured.Unstructured, params map[string]string, obs map[string]any, drift, unseen []string) (ctrl.Result, error) {
 	status := map[string]any{}
 	if old, _, _ := unstructured.NestedMap(obj.Object, "status"); old != nil {
-		for _, f := range []string{"appliedHash", "resolvedRefs", RotationStatus} {
+		for _, f := range []string{"appliedHash", "resolvedRefs", RotationStatus, AppliedFields, CreatedWith} {
 			if v, ok := old[f]; ok {
 				status[f] = v // what the last write left, kept for when it manages again
 			}
@@ -285,10 +301,15 @@ func (r *Reconciler) observed(ctx context.Context, obj *unstructured.Unstructure
 	if r.Kind.ID != nil && params[r.Kind.ID.Param] != "" {
 		status["id"] = params[r.Kind.ID.Param]
 	}
+	if r.Kind.SQL != nil && params[sqlIDKey] != "" {
+		status["id"] = params[sqlIDKey]
+	}
 	if obs != nil {
 		kept := map[string]any{}
 		for f, v := range obs {
-			if !r.Kind.IsWriteOnly(f) {
+			// As ready keeps it: an assoc's status is the link, which its
+			// undo sends whole.
+			if !r.Kind.IsWriteOnly(f) || r.Kind.Shape == descriptor.Assoc {
 				kept[f] = v
 			}
 		}
@@ -299,6 +320,9 @@ func (r *Reconciler) observed(ctx context.Context, obj *unstructured.Unstructure
 	status["observedGeneration"] = obj.GetGeneration()
 	cond := condition("Ready", metav1.ConditionTrue, "Observed", "")
 	switch {
+	case len(drift) > 0 && observedBySync(r.Kind):
+		cond = condition("Ready", metav1.ConditionFalse, "Drifted",
+			StatusMessage("the API differs from the spec: managing it would send "+strings.Join(drift, ", ")))
 	case len(drift) > 0:
 		cond = condition("Ready", metav1.ConditionFalse, "Drifted",
 			StatusMessage("the API holds these spec fields differently: spec."+strings.Join(drift, ", spec.")))

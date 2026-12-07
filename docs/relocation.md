@@ -26,7 +26,8 @@ the destination takes over.
    with:
    - `krm.hfl.dev/adopt-id`: the source's `status.id` (kinds without an
      ID, whose path is all spec fields, need none);
-   - `krm.hfl.dev/adopt-state`: `{"appliedHash": "<the source's status.appliedHash>"}`;
+   - `krm.hfl.dev/adopt-state`: `{"appliedHash": "<the source's status.appliedHash>"}`,
+     and for a rotating token `"rotation": {"expiresAt": "<the source's status.rotation.expiresAt>"}`;
    - `krm.hfl.dev/reconcile-policy: observe`.
 
    `reconciler.AdoptAnnotations(source)` builds the first two from the
@@ -41,6 +42,16 @@ the destination takes over.
    undone by deleting the destination object and resuming the source.
    An adopt-id that names nothing fails the object (`NotFound`); nothing
    is ever created on adoption.
+
+   Element, association, set and SQL kinds have no single read that
+   answers the whole resource. They are observed by running their own
+   sync with an API client that sends only the kind's reads (GET, the
+   kind's own read calls, a GraphQL query, a SQL `SHOW`, `DESCRIBE`,
+   `SELECT` or the kind's read statements) and refuses anything else
+   before it is sent. A sync that ends without a refusal would write
+   nothing; one that is refused is `Drifted`, and `status.drift` names
+   the call managing it would make (`PUT /teams/{id}/members/octocat`,
+   `SQL GRANT USAGE ON`), never its values.
 4. **Manage it.** Remove `reconcile-policy`. With no drift, the first
    reconcile and every one after it write nothing.
 5. **Roll back** the same way in the other direction: fence and release
@@ -60,7 +71,7 @@ has no secret to give its consumers.
 | `krm.hfl.dev/deletion-policy` | `abandon`, or `delete` (the default; a protected kind deletes only when it is set) | on deletion |
 | `krm.hfl.dev/reconcile-policy` | `manage` (the default), `observe`, `pause` | every reconcile |
 | `krm.hfl.dev/adopt-id` | the resource's ID, as `status.id` holds it | while `status.id` is empty |
-| `krm.hfl.dev/adopt-state` | a JSON object of the previous object's status fields a read cannot show: `appliedHash` | while `status.appliedHash` is empty |
+| `krm.hfl.dev/adopt-state` | a JSON object of the previous object's status fields a read cannot show: `appliedHash`, and a rotating token's `rotation.expiresAt` | while `status.appliedHash` (and `status.rotation`) is empty |
 
 A value the controller does not know (`abandn`, `Pause`, adopt-state that
 is not JSON) is never guessed at: the object sends nothing, its deletion
@@ -101,25 +112,31 @@ where a kind's shape or a vendor's hooks differ.
 
 | Repository | Kinds | 1 Release | 2 Adopt | 3 Fence | 4 Observe | 5 Identity | 6 Tenant | 7 Restart | 8 Rollback |
 | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- |
-| krm-rest-runtime (all generated kinds) | | present | present | present | partial (a) | present | present (b) | present | present |
+| krm-rest-runtime (all generated kinds) | | present | present | present | present (a) | present | present (b) | present | present |
 | anthropic-krm-extensions | 26 | present (f) | present (f) | present | present | present | present (b) | present | present |
+| baseten-krm-extensions | 4 | present | present | present | present | present | present (b) | present | present |
 | cloudflare-krm-extensions | 258 | present | present | present | present | present | present (b) | present | present |
-| confluent-krm-extensions | 62 | present | present | present | partial: 1 kind (a) | present | present (b) | present | present |
-| datadog-krm-extensions | 166 | present | present | present | partial: 1 kind (a) | present | present (b) | present | present |
-| github-krm-extensions | 75 | present | present (c) | present | partial: 4 kinds (a) | present | present (b) | present | present |
-| gitlab-krm-extensions | 141 | present | present | present | partial: 1 kind (a) | present | present (b) | present | present |
-| grafana-krm-extensions | 111 | present | partial (d) | present | partial: 2 kinds (a) | present | present (b) | partial (d) | partial (d) |
-| mongodbatlas-krm-extensions | 53 | present (e) | present | present | partial: 1 kind (a) | present | present (b) | present | present |
-| okta-krm-extensions | 114 | present | present | present | partial: 3 kinds (a) | present | present (b) | present | present |
-| pagerduty-krm-extensions | 46 | present | present | present | partial: 2 kinds (a) | present | present (b) | present | present |
-| sentry-krm-extensions | 21 | present | present | present | partial: 1 kind (a) | present | present (b) | present | present |
-| snowflake-krm-extensions | 112 | present | present | present | partial: 76 kinds (a) | present | present (b) | present | present |
-| vault-krm-extensions | 117 | present | present | present | partial: 2 kinds (a) | present | present (b) | present | present |
+| confluent-krm-extensions | 62 | present | present | present | present (a) | present | present (b) | present | present |
+| datadog-krm-extensions | 166 | present | present | present | present (a) | present | present (b) | present | present |
+| digitalocean-krm-extensions | 75 | present (g) | present (g) | present | present | present | present (b) | present | present |
+| github-krm-extensions | 75 | present | present (c) | present | present (a) | present | present (b) | present | present |
+| gitlab-krm-extensions | 141 | present | present | present | present (a) | present | present (b) | present | present |
+| grafana-krm-extensions | 111 | present | present (d) | present | present (a) | present | present (b) | present (d) | present (d) |
+| mongodbatlas-krm-extensions | 53 | present (e) | present | present | present (a) | present | present (b) | present | present |
+| okta-krm-extensions | 114 | present | present | present | present (a) | present | present (b) | present | present |
+| openai-krm-extensions | 32 | present (g) | present (g) | present | present | present | present (b) | present | present |
+| openrouter-krm-extensions | 23 | present (g) | present (g) | present | present | present | present (b) | present | present |
+| pagerduty-krm-extensions | 46 | present | present | present | present (a) | present | present (b) | present | present |
+| portkey-krm-extensions | 23 | present (g) | present (g) | present | present (a) | present | present (b) | present | present |
+| sentry-krm-extensions | 21 | present | present | present | present (a) | present | present (b) | present | present |
+| snowflake-krm-extensions | 112 | present | present | present | present (a) | present | present (b) | present | present |
+| vault-krm-extensions | 117 | present | present | present | present (a) | present | present (b) | present | present |
 
-(a) Element, association, set and SQL kinds have no single read to
-compare, so `observe` answers `ObserveUnsupported`. They adopt straight
-into `manage`, which the conformance test shows writes nothing for every
-one of them; only the zero-diff report before cutover is missing.
+(a) Element, association, set and SQL kinds (1 in Confluent, Datadog,
+GitLab, Atlas, Sentry; 2 in Grafana, PagerDuty, Portkey, Vault; 3 in
+Okta; 4 in GitHub; 76 in Snowflake) are observed by their own sync with
+only reads sent (step 3 above), so their drift names the call managing
+would make rather than a spec field.
 
 (b) Secrets are never cached, never listed or watched, and are read by
 name in the object's own namespace through its `Connection`
@@ -139,9 +156,12 @@ write, so without adopt-state's applied hash the destination writes each once
 
 (d) The three rotating-token kinds (`CloudAccessPolicyRotatingToken`,
 `CloudStackServiceAccountRotatingToken`, `ServiceAccountRotatingToken`)
-keep their rotation schedule in status. A destination without it issues a
-new token at once and retires the adopted one. Every other Grafana kind is
-present.
+keep their rotation schedule in status. `adopt-state` carries the
+token's expiry (`rotation.expiresAt`), so the destination replaces the
+token when the source would have, not at once. Without it (a mover that
+does not carry it), the destination issues a new token on its first
+reconcile and retires the adopted one. Tokens the source had replaced
+but not yet deleted are not carried: they are left to expire.
 
 (e) Deleting a `ProjectServiceAccount` without `abandon` also deletes the
 organization's service account; with `abandon` nothing is sent.
@@ -155,6 +175,11 @@ than managing the archived one. Four write-only fields (a telemetry
 destination's `headers`, a tunnel certificate's `ca_certificate_pem`, a
 federation rule's `workspace_id`, a memory's `precondition`) are written
 once on adoption without `adopt-state`, as (c).
+
+(g) Draft kinds (26 in DigitalOcean, 1 in OpenAI, 3 in OpenRouter, 5 in
+Portkey) are never reconciled: they send nothing and manage no resource,
+so there is nothing to move. The rest of each repository is as the
+runtime.
 
 ### Cloud gap fillers (on their upstream's runtime)
 
@@ -245,19 +270,22 @@ controller, which is built on it):
 
 ### Counts
 
-Over the 17 rows above (the runtime, 13 SaaS extensions, 3 cloud gap
+Over the 22 rows above (the runtime, 18 SaaS extensions, 3 cloud gap
 fillers):
 
 | Capability | present | partial | missing |
 | --- | ---: | ---: | ---: |
-| 1 Release | 17 | 0 | 0 |
-| 2 Adopt | 13 | 4 | 0 |
-| 3 Fence | 16 | 1 | 0 |
-| 4 Observe | 2 | 14 | 1 |
-| 5 Identity in status | 14 | 3 | 0 |
-| 6 Tenant identity | 14 | 3 | 0 |
-| 7 Restart safety | 13 | 4 | 0 |
-| 8 Rollback | 13 | 4 | 0 |
+| 1 Release | 22 | 0 | 0 |
+| 2 Adopt | 19 | 3 | 0 |
+| 3 Fence | 21 | 1 | 0 |
+| 4 Observe | 19 | 2 | 1 |
+| 5 Identity in status | 19 | 3 | 0 |
+| 6 Tenant identity | 19 | 3 | 0 |
+| 7 Restart safety | 19 | 3 | 0 |
+| 8 Rollback | 19 | 3 | 0 |
+
+Every partial and missing cell is a cloud gap filler's, on its
+upstream's runtime.
 
 ## Trust
 
@@ -289,8 +317,8 @@ and one vendor account:
 1. create on A; Ready;
 2. fence A: no call of any kind;
 3. release A and delete it: no call, the object goes;
-4. adopt on B, observed: Ready with no drift (kinds that cannot be
-   observed go straight to manage);
+4. adopt on B, observed: Ready with no drift (every shape; a rotating
+   token keeps the source's expiry);
 5. manage B, reconciled twice as after a restart: Ready, the same
    `status.id`;
 6. roll back: fence and release B, adopt on a fresh A;
@@ -308,7 +336,7 @@ func TestRelocation(t *testing.T) {
 }
 ```
 
-Rotating tokens are skipped with their reason (note (d) above). The fake
+No kind is skipped except drafts, which are never reconciled. The fake
 is built from the descriptors, so this shows the controller writes
 nothing when the API answers as the descriptor says; that a vendor's
 real API answers that way is for the live run.

@@ -20,6 +20,26 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Added
+
+- `krm.hfl.dev/reconcile-policy: observe` works for element, association,
+  set and SQL kinds: their own sync runs with an API client that sends
+  only the kind's reads and refuses every other call before it leaves.
+  Ready (`Observed`) means managing would write nothing; otherwise
+  `Drifted`, with `status.drift` naming the call it would make. They no
+  longer answer `ObserveUnsupported`.
+- `krm.hfl.dev/adopt-state` carries a rotating token's expiry
+  (`{"rotation": {"expiresAt": ...}}`), and `reconciler.AdoptAnnotations`
+  writes it: an adopted token is replaced on the source's schedule, not on
+  the destination's first reconcile.
+- `kindtest.Relocation` observes every shape and moves rotating tokens;
+  it skips only drafts.
+
+### Removed
+
+- `kindtest.NotObservable` and `kindtest.RelocationSkip`: no shape is left
+  out of the relocation test any more.
+
 ## [0.24.0] - 2026-12-06
 
 ### Added
