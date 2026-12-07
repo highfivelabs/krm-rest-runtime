@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-06
+
 ### Added
 
 - `actions` on a kind: fields the API changes by calls of their own rather
