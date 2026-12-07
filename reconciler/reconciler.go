@@ -530,6 +530,27 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 	if field == "" && (sameAsApplied || !r.hasUnseen(body, obs)) {
 		return obs, "unchanged", nil
 	}
+	if len(k.Actions) > 0 {
+		// Fields changed by calls of their own (DigitalOcean's droplet
+		// resize): those first; the rest as any other change.
+		acted, err := r.act(ctx, api, params, body, obs)
+		if err != nil {
+			return obs, "", err
+		}
+		rest := descriptor.WithoutFields(body, k.ActionFields())
+		if Drift(rest, r.normalize(rest, obs), r.skip(obs)) == "" && (acted || sameAsApplied || !r.hasUnseen(rest, obs)) {
+			if !acted {
+				return obs, "unchanged", nil
+			}
+			resp, err := r.readRecheck(ctx, api, readPath, params)
+			if err != nil {
+				return nil, "", fmt.Errorf("read after the actions: %w", err)
+			}
+			return r.unwrap(resp), "updated", nil
+		}
+		body = rest
+		field = Drift(body, r.normalize(body, obs), r.skip(obs))
+	}
 	if k.Update == nil && k.Replace != nil {
 		if replaceOK {
 			return r.replace(ctx, api, params, body, obs)
@@ -693,6 +714,96 @@ func matchText(m map[string]string) string {
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ", ")
+}
+
+// act makes the calls of each action (Kind.Actions) one of whose fields
+// differs from the API, in order, cur being the resource as just read; it
+// reports whether it made any.
+func (r *Reconciler) act(ctx context.Context, api *rest.Client, params map[string]string, body, cur map[string]any) (bool, error) {
+	k := r.Kind
+	norm, skip := r.normalize(body, cur), r.skip(cur)
+	acted := false
+	for _, a := range k.Actions {
+		due := ""
+		for _, f := range a.Fields {
+			if sub, ok := descriptor.PickField(body, f); ok && Drift(sub, norm, skip) != "" {
+				due = f
+				break
+			}
+		}
+		if due == "" {
+			continue
+		}
+		for i := range a.Calls {
+			c := &a.Calls[i]
+			if !c.Matches(cur, body) {
+				continue
+			}
+			path, err := rest.Expand(c.Path, params)
+			if err != nil {
+				return acted, err
+			}
+			// The call's whole body, as it is: its request filled from the
+			// spec, or its fixed body ({"type": "power_off"}).
+			var send any
+			switch {
+			case c.Request != nil:
+				send = RequestBody(c, body, params, cur)
+			case c.Body != nil:
+				send = OpBody(c, map[string]any{}, params, cur)
+			}
+			resp, err := api.DoWith(ctx, c.Method, rest.WithQuery(path, c.QueryOf(params)), send, c.HeadersOf(params))
+			if err != nil {
+				return acted, fmt.Errorf("spec.%s: %s %s: %w", due, c.Method, c.Path, err)
+			}
+			acted = true
+			if err := r.await(ctx, api, c, resp); err != nil {
+				return acted, fmt.Errorf("spec.%s: %s %s: %w", due, c.Method, c.Path, err)
+			}
+		}
+	}
+	return acted, nil
+}
+
+// AwaitPoll is how long await waits between reads of an operation.
+const AwaitPoll = 5 * time.Second
+
+// await waits for the operation a call answered (Op.Await) to be done: it
+// reads its status every AwaitPoll, up to the await's timeout.
+func (r *Reconciler) await(ctx context.Context, api *rest.Client, op *descriptor.Op, resp any) error {
+	a := op.Await
+	if a == nil {
+		return nil
+	}
+	id := descriptor.Dig(resp, a.ID)
+	if id == nil || IDString(id) == "" {
+		return nil // nothing running on: done
+	}
+	path, err := rest.Expand(a.Path, map[string]string{"id": IDString(id)})
+	if err != nil {
+		return err
+	}
+	polls := int(time.Duration(a.TimeoutSeconds())*time.Second/AwaitPoll) + 1
+	status := ""
+	for n := 0; n < polls; n++ {
+		if n > 0 {
+			if err := r.wait(ctx, AwaitPoll); err != nil {
+				return err
+			}
+		}
+		got, err := api.DoWith(ctx, "GET", path, nil, nil)
+		if err != nil {
+			return fmt.Errorf("awaiting %s: %w", path, err)
+		}
+		status = IDString(descriptor.Dig(got, a.Status))
+		switch {
+		case a.Is(a.Done, status):
+			return nil
+		case a.Is(a.Failed, status):
+			return fmt.Errorf("%s ended %s", path, status)
+		}
+	}
+	return fmt.Errorf("%s still %q after %ds: looked at again at the next sync", path, status, a.TimeoutSeconds())
 }
 
 // put sends the update; cur is the resource as the API answered it just

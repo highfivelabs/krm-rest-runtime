@@ -178,7 +178,7 @@ func one(t *testing.T, f *descriptor.File, k *descriptor.Kind, vendor *rest.Vend
 	}
 
 	// 2. Change a field and update (where the kind can be updated).
-	if field := changeable(k, spec); field != "" && k.Update != nil {
+	if field := changeable(k, spec); field != "" && (k.Update != nil || k.IsActionField(field)) {
 		_ = unstructured.SetNestedField(got.Object, "changed-"+field, "spec", field)
 		if err := c.Update(ctx, got); err != nil {
 			t.Fatal(err)
@@ -416,6 +416,9 @@ func changeable(k *descriptor.Kind, spec map[string]any) string {
 	var cands []string
 	for f, v := range bodyOf(k, spec) {
 		if _, ok := v.(string); ok && !k.IsWriteOnly(f) && !k.IsCreateOnly(f) && !strings.HasSuffix(f, "_id") && !inPath(k, f) && !k.IsStateField(f) && !names(k, f) {
+			if k.Update == nil && len(k.Actions) > 0 && !k.IsActionField(f) {
+				continue // changed only by its actions (Kind.Actions)
+			}
 			cands = append(cands, f)
 		}
 	}

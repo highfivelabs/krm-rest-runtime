@@ -1255,6 +1255,7 @@ def build(cfg, base):
     readable_used = set()
     omit_unchanged_used = set()
     before_delete_used = set()
+    actions_used = set()
     create_only_used = set()
     compare_used = set()
     keep_slashes_used = set()
@@ -1659,6 +1660,23 @@ def build(cfg, base):
             # environment first); the spec cannot say so.
             desc["beforeDelete"] = [{"method": c["method"].upper(), "path": c["path"]} for c in ov["beforeDelete"][item]]
             before_delete_used.add(item)
+        if item in (ov.get("actions") or {}):
+            # Fields the API changes by calls of their own rather than the
+            # update (DigitalOcean's droplet resize, POST .../actions):
+            # descriptor actions, checked when the descriptor is parsed.
+            acts = []
+            for a in ov["actions"][item]:
+                if not a.get("fields") or not a.get("calls"):
+                    sys.exit(f"overrides.actions: {item}: each action needs fields and calls")
+                calls = []
+                for c in a["calls"]:
+                    extra = set(c) - {"method", "path", "request", "body", "when", "await", "query", "headers"}
+                    if extra or not c.get("method") or not c.get("path"):
+                        sys.exit(f"overrides.actions: {item}: a call is {{method, path, request|body, when, await, query, headers}}, not {sorted(extra)}")
+                    calls.append({**c, "method": c["method"].upper()})
+                acts.append({"fields": list(a["fields"]), "calls": calls})
+            desc["actions"] = acts
+            actions_used.add(item)
         if kind in replace_kinds:
             desc["replace"] = replace_op(replace_cfg, replace_kinds[kind] or {}, kind, r, upd, mk, create_op, sp)
         ci = (r.get("find") or {}).get("caseInsensitive") or cfg.get("caseInsensitive")
@@ -2083,6 +2101,9 @@ def build(cfg, base):
     unused = sorted(set(ov.get("beforeDelete") or {}) - before_delete_used)
     if unused:
         sys.exit(f"overrides.beforeDelete: no generated kind deletes {', '.join(unused)}")
+    unused = sorted(set(ov.get("actions") or {}) - actions_used)
+    if unused:
+        sys.exit(f"overrides.actions: no generated kind reads {', '.join(unused)}")
     unused = sorted(set(ov.get("createOnly") or {}) - create_only_used)
     if unused:
         sys.exit(f"overrides.createOnly: no generated kind updates {', '.join(unused)}")

@@ -70,6 +70,8 @@ type route struct {
 
 // Server is the fake API.
 type Server struct {
+	// acts are the action calls and awaited operations (action.go).
+	acts   actions
 	mu     sync.Mutex
 	routes []route
 	store  map[string]map[string]any
@@ -194,6 +196,7 @@ func New(f *descriptor.File) *Server {
 			add(k.Delete, item)
 		}
 		s.addStateRoutes(k)
+		s.addActionRoutes(k)
 		for j := range k.BeforeDelete {
 			op := &k.BeforeDelete[j]
 			s.routes = append(s.routes, route{method: op.Method, re: compile(op.Path), kind: k, role: prep, query: op.Query, prep: j, op: op})
@@ -299,6 +302,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	s.seed(path)
 	if req.Method == http.MethodPost && s.gqlPaths[path] {
 		s.serveGraphQL(w, req)
+		return
+	}
+	if s.serveAction(w, req, path) {
 		return
 	}
 	var rt *route

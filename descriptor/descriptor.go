@@ -294,6 +294,15 @@ type Op struct {
 	// that is one part of it (Okta's SAML app settings, settings.app of an
 	// app written by PUT /api/v1/apps/{appId}, as Terraform does).
 	Whole bool `json:"whole,omitempty"`
+	// When, on an action's call: the call is made only where the resource,
+	// as read just before, has these values (dotted fields, compared as
+	// text ignoring case): DigitalOcean powers a droplet off for a resize
+	// only if its status is active. spec.<field> names the spec's value
+	// instead (enable_backups when spec.backups is true).
+	When map[string]string `json:"when,omitempty"`
+	// Await, on an action's call: the call answers an operation that runs
+	// on after it, waited for until it is done (Await).
+	Await *Await `json:"await,omitempty"`
 }
 
 // ReadsByBody reports whether the kind's read sends a body (Op.Body on the
@@ -775,6 +784,9 @@ type Kind struct {
 	// lifecycle, a subscription), and what deleting the object sets it to
 	// (element.go).
 	State *State `json:"state,omitempty"`
+	// Actions: fields the API changes by calls of their own rather than
+	// by the update (action.go).
+	Actions []Action `json:"actions,omitempty"`
 }
 
 // CompareSplitSpace: a string of space-separated words, read back as an
@@ -1017,6 +1029,9 @@ func (k *Kind) validate() error {
 			return err
 		}
 	}
+	if err := k.validateActions(); err != nil {
+		return err
+	}
 	if k.Replace != nil && (k.Shape != CRUD || k.Update != nil) {
 		return fmt.Errorf("replace is for crud kinds with no update")
 	}
@@ -1142,6 +1157,7 @@ func (k *Kind) validate() error {
 		ops = append(ops, &k.BeforeDelete[i])
 	}
 	ops = append(ops, k.stateOps()...)
+	ops = append(ops, k.actionOps()...)
 	for _, op := range ops {
 		if op == nil {
 			continue
@@ -1440,6 +1456,7 @@ func (k *Kind) ops() []*Op {
 		ops = append(ops, &k.Replace.Op)
 	}
 	ops = append(ops, k.stateOps()...)
+	ops = append(ops, k.actionOps()...)
 	out := ops[:0]
 	for _, op := range ops {
 		if op != nil {
