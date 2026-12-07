@@ -1007,7 +1007,9 @@ gone (remove its `draftNotes` entry; generation says so). Then run
     (`reconciler.AdoptAnnotations`). Where the applied hash equals the new
     object's own, the fields no read returns (write-only ones, such as a
     secret's value) are known to hold what the spec says, and are not
-    written again on adoption.
+    written again on adoption. A rotating token's carries its expiry too
+    (`"rotation": {"expiresAt": ...}`), so the new object replaces the
+    token when the old one would have, not at once.
   - `krm.hfl.dev/deletion-policy: abandon` leaves the resource when the
     object is deleted: the finalizer goes, no delete is sent, and the
     Connection and the objects it refers to need not exist any more.
@@ -1020,8 +1022,11 @@ gone (remove its `draftNotes` entry; generation says so). Then run
     show, Ready only when both are empty; `pause` sends nothing at all and
     adds a `Paused` condition, leaving the rest of the status as it was.
     An observed or paused object is never deleted in the API: deleting it
-    releases the resource, as abandon does. Observe is not supported for
-    element, association, set and SQL kinds (`ObserveUnsupported`).
+    releases the resource, as abandon does. Element, association, set and
+    SQL kinds, which have no single read of the whole resource, are
+    observed by their own sync with only their reads sent: anything else
+    is refused before it leaves, and `status.drift` names the call
+    managing would make.
   - A value the controller does not know in any of these (`abandn`,
     `Pause`) is never guessed at: the object sends nothing, its deletion
     waits, and a `Paused` condition (reason `InvalidAnnotation`) names the

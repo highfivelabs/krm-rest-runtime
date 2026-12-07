@@ -38,12 +38,6 @@ import (
 // A vendor's test lists its known gaps so the rest stay checked.
 type RelocationGap = string
 
-// NotObservable is the reason the observe step is left out for a kind
-// whose shape has no single read to compare (Element, Assoc, Set, SQL):
-// it is then adopted straight into management, which must still write
-// nothing.
-const NotObservable = "observe-only is not supported for this shape"
-
 // Relocation runs the relocation steps for every kind in types.yaml:
 //
 //  1. A: create; Ready.
@@ -51,7 +45,9 @@ const NotObservable = "observe-only is not supported for this shape"
 //  3. A: release (deletion-policy: abandon) and delete: no call; the
 //     object goes.
 //  4. B: adopt, observed (reconciler.AdoptAnnotations of A: adopt-id and
-//     adopt-state): Ready, no drift, nothing written.
+//     adopt-state): Ready, no drift, nothing written. Every shape is
+//     observed; an Element, Assoc, Set or SQL kind by its own sync with
+//     only its reads sent.
 //  5. B: manage, reconciled twice (a restart): Ready, nothing written.
 //  6. Roll back: B fenced and released, A adopts again the same way.
 //  7. A: delete: the resource goes, as for any object.
@@ -71,25 +67,12 @@ func Relocation(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[s
 			if k.IsDraft() {
 				t.Skip(k.DraftReason())
 			}
-			if why := RelocationSkip(k); why != "" {
-				t.Skip(why)
-			}
 			if why, ok := gaps[k.Kind]; ok {
 				t.Skip("known relocation gap: " + why)
 			}
 			relocate(t, f, k, vendor, hooks[k.Kind])
 		})
 	}
-}
-
-// RelocationSkip is why the fake cannot show a kind's relocation, or ""
-// where it can.
-func RelocationSkip(k *descriptor.Kind) string {
-	switch {
-	case k.Rotate != nil:
-		return "a rotating token is re-issued on its own schedule, not moved: its rotation state is in status (moved with it in a later step)"
-	}
-	return ""
 }
 
 // cluster is one Kubernetes API (a fake client) with its own reconciler
@@ -317,7 +300,6 @@ func relocate(t *testing.T, f *descriptor.File, k *descriptor.Kind, vendor *rest
 	srv := httptest.NewServer(api)
 	defer srv.Close()
 	w := newWriter(api, k)
-	observable := k.Element == nil && k.Shape != descriptor.Assoc && k.Shape != descriptor.SetShape && k.SQL == nil
 	spec := runtime.DeepCopyJSONValue(map[string]any(k.Sample)).(map[string]any)
 	if spec == nil {
 		spec = map[string]any{}
@@ -359,19 +341,29 @@ func relocate(t *testing.T, f *descriptor.File, k *descriptor.Kind, vendor *rest
 
 		// 4. Adopted, observed first.
 		ann := reconciler.AdoptAnnotations(src)
-		if observable {
-			ann[reconciler.AnnReconcilePolicy] = reconciler.PolicyObserve
-		}
+		ann[reconciler.AnnReconcilePolicy] = reconciler.PolicyObserve
 		to.create(t, "sample", spec, ann)
-		if observable {
-			got := to.reconcile(t, leg+": observe", "sample", false)
-			if s, why, msg := readyCondition(got); s != "True" {
-				drift, _, _ := unstructured.NestedStringSlice(got.Object, "status", reconciler.DriftStatus)
-				t.Fatalf("%s: observe: not Ready (%s: %s); drift %v", leg, why, msg, drift)
-			}
-			w.none(t, leg+": observe", m)
-			to.annotate(t, "sample", nil, reconciler.AnnReconcilePolicy)
+		got := to.reconcile(t, leg+": observe", "sample", false)
+		if s, why, msg := readyCondition(got); s != "True" {
+			drift, _, _ := unstructured.NestedStringSlice(got.Object, "status", reconciler.DriftStatus)
+			t.Fatalf("%s: observe: not Ready (%s: %s); drift %v", leg, why, msg, drift)
 		}
+		w.none(t, leg+": observe", m)
+		if k.Rotate != nil {
+			// The token's schedule moved with it: the same expiry, so
+			// managing it replaces nothing before the source would have.
+			want, _, _ := unstructured.NestedString(src.Object, "status", reconciler.RotationStatus, "expiresAt")
+			if want == "" {
+				t.Fatalf("%s: the source has no status.rotation.expiresAt", leg)
+			}
+			defer func() {
+				got := to.get(t, "sample")
+				if exp, _, _ := unstructured.NestedString(got.Object, "status", reconciler.RotationStatus, "expiresAt"); exp != want {
+					t.Errorf("%s: status.rotation.expiresAt = %q, want the source's %q", leg, exp, want)
+				}
+			}()
+		}
+		to.annotate(t, "sample", nil, reconciler.AnnReconcilePolicy)
 		// 5. Managed, and reconciled again as after a restart.
 		to.reconcile(t, leg+": manage", "sample", true)
 		dst := to.reconcile(t, leg+": restart", "sample", true)

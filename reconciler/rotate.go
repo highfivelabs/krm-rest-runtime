@@ -52,11 +52,15 @@ func (r *Reconciler) clock() time.Time {
 	return time.Now().UTC()
 }
 
-// rotationState is what the object's status says of its rotation.
+// rotationState is what the object's status says of its rotation; before
+// its first write, an adopted token's expiry is the one its adopt-state
+// carries from the object it was taken over from.
 func rotationState(obj *unstructured.Unstructured) (expiresAt time.Time, retired []string) {
 	st, _, _ := unstructured.NestedMap(obj.Object, "status", RotationStatus)
 	if s, ok := st["expiresAt"].(string); ok {
 		expiresAt, _ = time.Parse(time.RFC3339, s)
+	} else if a, _ := adoptState(obj); a.Rotation != nil {
+		expiresAt, _ = time.Parse(time.RFC3339, a.Rotation.ExpiresAt)
 	}
 	if l, ok := st["retired"].([]any); ok {
 		for _, v := range l {
