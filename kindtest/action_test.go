@@ -3,7 +3,10 @@
 
 package kindtest
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 // Fields changed by calls of their own (Kind.Actions), as DigitalOcean
 // changes a droplet: no update, and POST .../actions with a type per
@@ -12,7 +15,12 @@ import "testing"
 // three calls on one path, which the fake tells apart by their type.
 // The volume has an update for its description and an action for its size.
 func TestEveryKindActions(t *testing.T) {
-	EveryKind(t, []byte(`vendor: example
+	EveryKind(t, []byte(actionTypes), stateVendor, nil)
+}
+
+// actionTypes: a droplet with no update, resized by three calls on one
+// path, and a volume with an update and a resize action.
+const actionTypes = `vendor: example
 connection: {group: core.example.hfl.dev, version: v1alpha1, kind: Connection}
 kinds:
 - kind: Droplet
@@ -62,5 +70,22 @@ kinds:
       path: "/v2/volumes/{volume_id}/actions"
       request: {type: resize, size_gigabytes: "{size_gigabytes}", region: "{current.region}"}
   sample: {name: data-1, region: nyc3, size_gigabytes: 10, description: logs}
-`), stateVendor, nil)
+`
+
+// A rehearsal of kinds with actions records and replays: its drift step
+// changes the field outside the controller through the field's action, as
+// a person in the console would, there being no update to send it by.
+func TestRehearseActions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cassettes")
+	t.Setenv(EnvLiveRecords, filepath.Join(t.TempDir(), "records.json"))
+	t.Setenv(EnvLiveCassettes, dir)
+	t.Setenv(EnvFakeRecord, "1")
+	t.Run("record", func(t *testing.T) {
+		Rehearse(t, []byte(actionTypes), stateVendor, nil, []byte("secret: s\nkinds: []\n"))
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	t.Setenv(EnvFakeRecord, "")
+	Rehearse(t, []byte(actionTypes), stateVendor, nil, []byte("secret: s\nkinds: []\n"))
 }

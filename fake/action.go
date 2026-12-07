@@ -23,6 +23,9 @@ type actions struct {
 	reads []route // GET of an awaited operation
 	// ops are the operations answered, by ID: each is done when read.
 	ops map[string]*descriptor.Await
+	// next numbers them, apart from the resources' IDs, which adding an
+	// action to a kind would otherwise move in every later recording.
+	next int
 }
 
 // addActionRoutes adds a route for each of a kind's action calls, and one
@@ -128,11 +131,12 @@ func (s *Server) serveAction(w http.ResponseWriter, req *http.Request, path stri
 		if s.acts.ops == nil {
 			s.acts.ops = map[string]*descriptor.Await{}
 		}
-		s.nextID++
-		id := strconv.Itoa(s.nextID)
+		s.acts.next++
+		n := 990000000 + s.acts.next
+		id := strconv.Itoa(n)
 		s.acts.ops[id] = aw
 		out := map[string]any{}
-		setSlash(out, aw.ID, s.nextID)
+		setSlash(out, aw.ID, n)
 		setSlash(out, aw.Status, "in-progress")
 		writeJSON(w, http.StatusCreated, out)
 		return true
