@@ -390,6 +390,21 @@ Beyond the shape, a descriptor can say:
   left to its parent.
 - `beforeDelete`: calls made before the delete (GitLab stops an
   environment first); the fake answers 403 to a delete until they are made.
+- `actions`: fields the API changes by calls of their own rather than the
+  update (DigitalOcean's droplet: `POST /v2/droplets/{droplet_id}/actions`
+  with `{"type": "resize", "size": "{size}"}`). When a read finds one of an
+  action's `fields` different from the spec, its `calls` are made in order
+  and the update leaves those fields out. A call sends its `request`
+  (filled from the spec, the path parameters and `{current.field}`) or its
+  fixed `body`; `when` makes it only where the resource, as just read, has
+  those values (power off only an `active` droplet), or, for a
+  `spec.<field>`, where the spec does (`enable_backups` when
+  `spec.backups` is true); `await` waits for the
+  operation it answers (`{id: action/id, path: /v2/actions/{id}, status:
+  action/status, done: [completed], failed: [errored]}`), reading it every
+  5s up to `timeout` seconds (600). The fake applies a call's request
+  fields to the item, tells calls on one path apart by their literal
+  values, and answers each awaited operation done.
 - `compare`: fields read back in another form, and the rule that says when
   they are the same (`splitSpace`: `"api read_user"` and
   `["read_user", "api"]`; `enabledObject`: `true` and
@@ -908,6 +923,7 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 | `overrides.writeOnly` | `{<item path>: [settings.clientSecret]}`: fields, dotted inside objects, that a read masks or leaves out though the spec says it returns them; not compared for drift (Grafana's SSO secrets) |
 | `overrides.idFrom` | `{<item path>: <field>}`: the response field the path's last placeholder takes, when the generator cannot tell (GitLab's `{feature_flag_name}` is `name`, not `id`); the descriptor's `id.from` |
 | `overrides.beforeDelete` | `{<item path>: [{method, path}]}`: calls made, in order, before the delete, on the item's path parameters; a 404 is ignored (GitLab's `POST /projects/{id}/environments/{environment_id}/stop`: an environment must be stopped before it can be deleted); the descriptor's `beforeDelete` |
+| `overrides.actions` | `{<item path>: [{fields, calls: [{method, path, request \| body, when, await}]}]}`: fields the API changes by calls of their own rather than the update (DigitalOcean's droplet resize and rename, `POST .../actions`); the descriptor's `actions` |
 | `overrides.keepSlashes` | `{<item path>: [path]}`: path parameters whose values keep their slashes (`{+path}`: a GitHub file in a directory, `.../contents/docs/README.md`, as go-github sends it) |
 | `overrides.compare` | `{<item path>: {<field>: <rule>}}`: top-level fields the API reads back in another form than it takes. `splitSpace`: a string of space-separated words, read back as an array of them in any order (GitLab's application `scopes`). `enabledObject`: a value read back as `{"enabled": value}` (GitHub's branch protection `enforce_admins`). `subsetByID`: a list of objects read back with every element the API has, compared by `id` (Cloudflare's managed transforms); the descriptor's `compare` |
 | `overrides.bodyArray` | `[<item path>, ...]`: request body is a JSON array of one item (`[body]`), or such an array inside a request envelope (PagerDuty's `{"subscribers": [...]}`: the one `overrides.envelope` names, or the body's only field); CRD takes the item's fields (`bodyArray: true`, Atlas's `AccessListApiKey`) |

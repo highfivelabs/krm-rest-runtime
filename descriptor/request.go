@@ -16,8 +16,8 @@ func (k *Kind) validateRequest(op *Op) error {
 		return nil
 	}
 	where := op.Method + " " + op.Path
-	if op != k.Create && op != k.Update && op != k.Delete {
-		return fmt.Errorf("%s: request is for a create, an update or a delete", where)
+	if op != k.Create && op != k.Update && op != k.Delete && !k.isActionOp(op) {
+		return fmt.Errorf("%s: request is for a create, an update, a delete or an action's call", where)
 	}
 	if k.Shape != CRUD && k.Shape != Upsert && k.Shape != Settings || op.GraphQL != nil || k.Element != nil || k.Order != nil {
 		return fmt.Errorf("%s: request is for a REST call of a crud, upsert or settings kind", where)

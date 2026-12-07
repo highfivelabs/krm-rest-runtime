@@ -735,7 +735,7 @@ func (r *liveRun) one(t *testing.T, f *descriptor.File, k *descriptor.Kind, lk *
 	// 2. Update, and 3. drift repair, where the kind can be updated.
 	if lk.NoUpdate != "" {
 		t.Logf("update: not run: %s", lk.NoUpdate)
-	} else if (k.Update != nil && k.Shape != descriptor.Assoc && k.Shape != descriptor.SetShape) || sqlUpdatable(k) {
+	} else if ((k.Update != nil || len(k.Actions) > 0) && k.Shape != descriptor.Assoc && k.Shape != descriptor.SetShape) || sqlUpdatable(k) {
 		change := map[string]any{}
 		for f, v := range lk.Change {
 			change[f] = r.template(v, local)

@@ -20,6 +20,18 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Added
+
+- `actions` on a kind: fields the API changes by calls of their own rather
+  than by the update, as DigitalOcean resizes or renames a droplet with
+  `POST /v2/droplets/{droplet_id}/actions`. A drifted field's calls are
+  made in order and the update leaves it out; a kind with actions and no
+  update can be changed through them. A call may carry `when` (made only
+  where the resource has those values: power off only an active droplet)
+  and `await` (wait for the asynchronous operation it answers until it is
+  done, failing on a failed status). krmgen adds them with
+  `overrides.actions`; the fake and the rehearsal run them.
+
 ## [0.23.0] - 2026-12-04
 
 ### Added
