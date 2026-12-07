@@ -765,6 +765,14 @@ func (r *Reconciler) act(ctx context.Context, api *rest.Client, params map[strin
 	return acted, nil
 }
 
+// Act makes the calls of each of the kind's actions one of whose fields
+// differs between body and cur (the resource as just read), as a sync does;
+// it reports whether it made any. A live test changes a field outside the
+// controller with it, as a person in the vendor's console would.
+func (r *Reconciler) Act(ctx context.Context, api *rest.Client, params map[string]string, body, cur map[string]any) (bool, error) {
+	return r.act(ctx, api, params, body, cur)
+}
+
 // AwaitPoll is how long await waits between reads of an operation.
 const AwaitPoll = 5 * time.Second
 

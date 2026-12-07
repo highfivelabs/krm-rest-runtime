@@ -30,7 +30,9 @@ in the pull requests (#1 to #34).
   where the resource has those values: power off only an active droplet)
   and `await` (wait for the asynchronous operation it answers until it is
   done, failing on a failed status). krmgen adds them with
-  `overrides.actions`; the fake and the rehearsal run them.
+  `overrides.actions`; the fake and the rehearsal run them. A live run's
+  drift step changes an action field through its action (it had no update
+  to send it by, and failed).
 
 ## [0.23.0] - 2026-12-04
 

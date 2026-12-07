@@ -974,6 +974,25 @@ func (r *liveRun) outOfBand(ctx context.Context, k *descriptor.Kind, params map[
 	if k.Element != nil {
 		return r.elementOutOfBand(ctx, k, params, spec, field, value)
 	}
+	if k.IsActionField(field) {
+		// Changed by its action's calls (Kind.Actions), as the console
+		// changes it: a droplet resized, not updated.
+		cur, err := r.readObject(ctx, k, params, spec)
+		if err != nil {
+			return err
+		}
+		send := make(map[string]any, len(spec)+1)
+		for f, v := range spec {
+			send[f] = v
+		}
+		send[field] = value
+		act := &reconciler.Reconciler{Kind: k}
+		if !r.vclock.IsZero() { // a replay or a rehearsal: nothing to wait for
+			act.Wait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+		}
+		_, err = act.Act(ctx, r.api, r.withCurrent(ctx, k, params), send, cur)
+		return err
+	}
 	body := map[string]any{field: value}
 	if full {
 		// A full replace: send what is there now, with the one field changed.
