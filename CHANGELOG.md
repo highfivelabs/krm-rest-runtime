@@ -32,7 +32,9 @@ in the pull requests (#1 to #34).
   done, failing on a failed status). krmgen adds them with
   `overrides.actions`; the fake and the rehearsal run them. A live run's
   drift step changes an action field through its action (it had no update
-  to send it by, and failed).
+  to send it by, and failed). The fake numbers the operations it answers
+  apart from resource IDs, so adding actions moves no other kind's
+  recording.
 
 ## [0.23.0] - 2026-12-04
 
