@@ -20,7 +20,7 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
-## [0.25.0] - 2026-12-07
+## [0.26.0] - 2026-12-08
 
 ### Added
 
@@ -28,10 +28,15 @@ in the pull requests (#1 to #34).
   `scope.workspace_id: {kind: Workspace, name: ws}` sets
   `spec.scope.workspace_id`, making `spec.scope` where it is not set. A
   value set there as well is refused, as for a top-level field, and
-  `status.resolvedRefs` keeps the dotted key. The generator turns a scalar
-  that a spec object requires into a CEL rule that a dotted fieldRefs key
-  also meets (BND-220). A vendor repository picks it up on its next
-  `generate`; nothing else to do.
+  `status.resolvedRefs` keeps the dotted key. The generator turns an ID
+  that a spec object requires (`id`, or a name ending in `_id`, `Id` or
+  `ID`) into a CEL rule that a dotted fieldRefs key also meets (BND-220).
+  A vendor repository picks it up on its next `generate`; nothing else to
+  do.
+
+## [0.25.0] - 2026-12-07
+
+### Added
 
 - `krm.hfl.dev/reconcile-policy: observe` works for element, association,
   set and SQL kinds: their own sync runs with an API client that sends
