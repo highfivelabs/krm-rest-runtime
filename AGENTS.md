@@ -39,6 +39,12 @@ The essentials, in case you can't read it:
 - Open pull requests as drafts. Mark one ready only when it's finished and
   green, and put it back in draft before pushing to it again. Ready is how
   you ask a person to look; never leave a PR in draft for someone's review.
+- A tab closes when its session has nothing to do. Finished: `coord
+  release -complete`. Waiting only on a person: put the question on the
+  Linear issue, then `coord handoff -reason blocked_on_human`. Either way,
+  end the final message with `READY-TO-CLOSE` on its own line, and the
+  orchestrator closes the tab and resumes the work later. Waiting on CI
+  doesn't count: see the checks through.
 - Get a draft to ready within about 3 hours, and don't abandon it. If it has
   to stay in draft longer, post a PR comment saying what it waits on and
   when it should be ready.
