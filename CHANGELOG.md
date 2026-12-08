@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-07
+
 ### Added
 
 - `spec.fieldRefs` fills a field inside an object with a dotted key:
