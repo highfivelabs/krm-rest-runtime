@@ -76,6 +76,7 @@ have a description.
 | `upsert` | the caller names the item; PUT creates or replaces it (or a `create` makes it and nothing changes it: a POST to make it, a DELETE to remove it) | a GitHub Actions secret; a GitLab runner controller's scope |
 | `settings` | a singleton that always exists; GET and PATCH/PUT, never deleted | GitHub's Actions permissions |
 | `assoc` | a link with no identity: POST makes it, a list shows it, the same body sent to an undo path removes it | a Snowflake grant (`grants:revoke`) |
+| `assoc` with `link` | a link made and undone by calls (often actions), read back as an ID on the parent it is on | a DigitalOcean volume attachment (`droplet_ids`), a reserved IP assignment (`droplet`) |
 | `sql` | no REST resource: SQL statements sent to the vendor's SQL API make, read, change and remove it (see "SQL kinds") | a Snowflake masking policy |
 | `set` | the whole set of a parent's elements, each an API object of its own: the spec lists them all, and the reconciler adds, changes and removes elements (one call each) until the API's list holds exactly those; deleting the object removes them (see "Set kinds") | a GitHub repository's labels |
 
@@ -405,6 +406,23 @@ Beyond the shape, a descriptor can say:
   5s up to `timeout` seconds (600). The fake applies a call's request
   fields to the item, tells calls on one path apart by their literal
   values, and answers each awaited operation done.
+- `link`, on an assoc: the link is read back on the parent it was made on,
+  not as a list of links: `read` reads the parent, and the link exists when
+  the ID in the spec's `field` is among those at `at` (a list:
+  DigitalOcean's volume `droplet_ids`; with `one: true` a value or object,
+  null when nothing is linked: a reserved IP's `droplet`; `key`, where each
+  element holds the ID: `id`). The link's other fields can't be read back,
+  so a spec changed since it was last applied undoes that link and makes
+  the new one; an undo is sent only while the parent still holds the link.
+  An assoc's `create` and `delete` may build their body (`request`: `{type:
+  attach, droplet_id: "{droplet_id}"}`) and `await` the operation they
+  answer, as an action's calls do. The fake keeps the links, answers the
+  parent's read with their IDs where it holds no parent itself (else keeps
+  the parent up to date), and tells a link's calls from other kinds'
+  actions on the same path by their literal values. An assoc whose undo is
+  a call on a literal path the create's template also matches
+  (DigitalOcean's `POST /v2/projects/default/resources`, which moves a
+  resource out of a project) is answered as the undo.
 - `settle`, on a REST kind: the resource is made or changed after the call
   answers, and done only when a read's `field` holds one of `ready`
   (DigitalOcean's droplet answers its create with `status: new`). Until

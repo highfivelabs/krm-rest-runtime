@@ -35,19 +35,30 @@ func (s *Server) addActionRoutes(k *descriptor.Kind) {
 		for j := range k.Actions[i].Calls {
 			op := &k.Actions[i].Calls[j]
 			s.acts.calls = append(s.acts.calls, route{method: op.Method, path: op.Path, re: compile(op.Path), kind: k, role: item, query: op.Query, op: op})
-			if aw := op.Await; aw != nil {
-				known := false
-				for _, r := range s.acts.reads {
-					if r.path == aw.Path {
-						known = true
-					}
-				}
-				if !known {
-					s.acts.reads = append(s.acts.reads, route{method: http.MethodGet, path: aw.Path, re: compile(aw.Path), kind: k, op: op})
-				}
+			if op.Await != nil {
+				s.addAwaitRead(k, op)
 			}
 		}
 	}
+	if k.Shape == descriptor.Assoc && k.Link == nil {
+		for _, op := range []*descriptor.Op{k.Create, k.Delete} {
+			if op != nil && op.Await != nil {
+				s.addAwaitRead(k, op)
+			}
+		}
+	}
+}
+
+// addAwaitRead adds the read of the operation op awaits, unless a route
+// reads it already.
+func (s *Server) addAwaitRead(k *descriptor.Kind, op *descriptor.Op) {
+	aw := op.Await
+	for _, r := range s.acts.reads {
+		if r.path == aw.Path {
+			return
+		}
+	}
+	s.acts.reads = append(s.acts.reads, route{method: http.MethodGet, path: aw.Path, re: compile(aw.Path), kind: k, op: op})
 }
 
 // serveAction answers an action call or an awaited operation's read, if

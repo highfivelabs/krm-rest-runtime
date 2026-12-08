@@ -787,6 +787,9 @@ type Kind struct {
 	// Actions: fields the API changes by calls of their own rather than
 	// by the update (action.go).
 	Actions []Action `json:"actions,omitempty"`
+	// Link, on an assoc kind: the link is read back on the parent it was
+	// made on, as an ID there, not as a list of links (link.go).
+	Link *Link `json:"link,omitempty"`
 	// Settle: the resource is done only when a read's status says so
 	// (settle.go).
 	Settle *Settle `json:"settle,omitempty"`
@@ -1033,6 +1036,9 @@ func (k *Kind) validate() error {
 		}
 	}
 	if err := k.validateActions(); err != nil {
+		return err
+	}
+	if err := k.validateLink(); err != nil {
 		return err
 	}
 	if err := k.validateSettle(); err != nil {

@@ -1739,6 +1739,9 @@ func applied(obj *unstructured.Unstructured) map[string]any {
 // changed, it first undoes the link last applied.
 func (r *Reconciler) syncAssoc(ctx context.Context, api *rest.Client, params map[string]string, body, prev map[string]any) (map[string]any, string, error) {
 	k := r.Kind
+	if k.Link != nil {
+		return r.syncLink(ctx, api, params, body, prev)
+	}
 	readPath, err := rest.Expand(k.Read.Path, params)
 	if err != nil {
 		return nil, "", err
@@ -1774,31 +1777,118 @@ func (r *Reconciler) syncAssoc(ctx context.Context, api *rest.Client, params map
 		}
 		action = "updated"
 	}
-	path, err := rest.Expand(k.Create.Path, params)
-	if err != nil {
+	if err := r.link(ctx, api, params, body); err != nil {
 		return nil, "", err
-	}
-	if _, err := api.DoWith(ctx, k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, body), k.Create.HeadersOf(params)); err != nil {
-		return nil, "", fmt.Errorf("create: %w", err)
 	}
 	return body, action, nil
 }
 
+// link makes the link body describes: the assoc's create, its request
+// built from the spec where it has one (Op.Request: DigitalOcean's
+// {"type": "attach", "droplet_id": ...}), and the operation it answers
+// awaited (Op.Await).
+func (r *Reconciler) link(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) error {
+	k := r.Kind
+	path, err := rest.Expand(k.Create.Path, params)
+	if err != nil {
+		return err
+	}
+	send := body
+	if k.Create.Request != nil {
+		send = RequestBody(k.Create, body, params, nil)
+	}
+	resp, err := api.DoWith(ctx, k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, send), k.Create.HeadersOf(params))
+	if err != nil {
+		return fmt.Errorf("create: %w", err)
+	}
+	if err := r.await(ctx, api, k.Create, resp); err != nil {
+		return fmt.Errorf("create: %w", err)
+	}
+	return nil
+}
+
+// syncLink is syncAssoc for a link read back on its parent (Kind.Link):
+// the link's other fields cannot be read, so a spec that changed since it
+// was last applied undoes that link and makes the new one; otherwise the
+// link is made if the parent's read does not hold it.
+func (r *Reconciler) syncLink(ctx context.Context, api *rest.Client, params map[string]string, body, prev map[string]any) (map[string]any, string, error) {
+	if prev != nil && Drift(prev, body, nil) != "" {
+		if err := r.undo(ctx, api, params, prev); err != nil {
+			return nil, "", fmt.Errorf("undoing the previous link: %w", err)
+		}
+		if err := r.link(ctx, api, params, body); err != nil {
+			return nil, "", err
+		}
+		return body, "updated", nil
+	}
+	linked, err := r.linked(ctx, api, params, body)
+	if err != nil {
+		return nil, "", err
+	}
+	if linked {
+		return body, "unchanged", nil
+	}
+	if err := r.link(ctx, api, params, body); err != nil {
+		return nil, "", err
+	}
+	return body, "created", nil
+}
+
+// linked reads a link kind's parent and reports whether it holds the link
+// body describes; a parent that is gone holds none.
+func (r *Reconciler) linked(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) (bool, error) {
+	k := r.Kind
+	readPath, err := rest.Expand(k.Read.Path, params)
+	if err != nil {
+		return false, err
+	}
+	resp, err := api.DoWith(ctx, k.Read.Method, rest.WithQuery(readPath, k.Read.QueryOf(params)), nil, k.Read.HeadersOf(params))
+	if errors.Is(err, rest.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read: %w", err)
+	}
+	return k.Link.Linked(r.unwrap(resp), body), nil
+}
+
+// Undo undoes the link an assoc kind's body describes, as deleting its
+// object does: a live test's cleanup calls it.
+func (r *Reconciler) Undo(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) error {
+	return r.undo(ctx, api, params, body)
+}
+
 func (r *Reconciler) undo(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) error {
-	op := r.Kind.Delete
+	k := r.Kind
+	op := k.Delete
+	if k.Link != nil {
+		// Undone already (a detached volume, a droplet deleted with its
+		// attachments): a detach of what is not attached is refused.
+		linked, err := r.linked(ctx, api, params, body)
+		if err != nil || !linked {
+			return err
+		}
+	}
 	path, err := rest.Expand(op.Path, params)
 	if err != nil {
 		return err
 	}
 	var send map[string]any
-	if op.SendBody {
+	switch {
+	case op.Request != nil:
+		send = RequestBody(op, body, params, nil) // {"type": "detach", "droplet_id": ...}
+	case op.SendBody:
 		send = body
 	}
 	// A query template is the undone link's field (Kafka's DELETE .../acls?principal=...).
-	if _, err := api.DoWith(ctx, op.Method, rest.WithQuery(path, op.QueryFrom(body, params)), Request(r.Kind, op, send), op.HeadersOf(params)); err != nil && !errors.Is(err, rest.ErrNotFound) {
+	resp, err := api.DoWith(ctx, op.Method, rest.WithQuery(path, op.QueryFrom(body, params)), Request(k, op, send), op.HeadersOf(params))
+	if errors.Is(err, rest.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return nil
+	return r.await(ctx, api, op, resp)
 }
 
 // skip says which top-level fields drift checks leave out: write-only ones,

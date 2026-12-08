@@ -18,7 +18,8 @@ whose documents and calls are copied as they are. A file:
     group: agents                           # optional: the API group's first
                                             # label; else the longest type's
                                             # first word
-    shape: crud                             # crud, upsert or settings
+    shape: crud                             # crud, upsert, settings, set
+                                            # or assoc
     params:                                 # spec fields that say where it is
       groupPath: {type: string, description: ...}
     fields:                                 # the body, an OpenAPI schema's properties
@@ -100,6 +101,16 @@ More kind keys for these:
                                             # ({key: value}), added to in one
                                             # call ({field: [new ones]}), removed
                                             # only all together by clear
+    link: {at: droplet_ids, field: droplet_id}
+                                            # shape assoc: the link is read
+                                            # on its parent, the ID at `at`
+                                            # (key: where each element holds
+                                            # it; one: a value, not a list)
+    create: {..., await: {id: action/id, path: "/v2/actions/{id}",
+             status: action/status, done: [completed], failed: [errored]}}
+                                            # an assoc's create or delete that
+                                            # answers an operation: read until
+                                            # done
     multipart: [avatar]                     # a multipart/form-data body;
                                             # these fields are file uploads
     params: {source: {field: attributes.source}}
@@ -162,7 +173,7 @@ def template_names(t):
     return []
 
 
-REST_KEYS = {"method", "path", "find", "query", "headers", "body", "ok", "bareBody", "envelope", "bodyArray", "absent", "carry", "outer", "sendBody", "request", "whole", "goneIf"}
+REST_KEYS = {"method", "path", "find", "query", "headers", "body", "ok", "bareBody", "envelope", "bodyArray", "absent", "carry", "outer", "sendBody", "request", "whole", "goneIf", "await"}
 
 
 def rest_operation(fn, name, src, params, fields, id_param, placeholders):
@@ -246,6 +257,17 @@ def rest_operation(fn, name, src, params, fields, id_param, placeholders):
             elif top not in fields and n not in params and n not in placeholders and n != id_param:
                 sys.exit(f"{where}: request: {{{n}}} is neither a param, a field nor the ID")
         out["request"] = src["request"]
+    if src.get("await"):
+        # The call answers an operation the API carries on with (a
+        # DigitalOcean action), read until it is done (descriptor Await):
+        # an assoc's create or undo.
+        aw = dict(src["await"])
+        known = {"id", "path", "status", "done", "failed", "timeout"}
+        if name not in ("create", "delete") or set(aw) - known:
+            sys.exit(f"{where}: await is a create's or a delete's, with {', '.join(sorted(known))}")
+        if not aw.get("id") or not aw.get("status") or not aw.get("done") or "{id}" not in str(aw.get("path") or ""):
+            sys.exit(f"{where}: await needs id, a path with {{id}}, status and done")
+        out["await"] = {k_: (list(v) if isinstance(v, list) else v) for k_, v in aw.items()}
     if src.get("find"):
         if name != "read":
             sys.exit(f"{where}: only a read finds")
@@ -372,8 +394,8 @@ def build_kinds(cfg, base, gaps, ctx):
             sys.exit(f"{fn}: {kind} in {group} is already a kind")
         ctx["used"][(group, kind)] = True
         shape = src.get("shape")
-        if shape not in ("crud", "upsert", "settings", "set"):
-            sys.exit(f"{fn}: shape is crud, upsert, settings or set")
+        if shape not in ("crud", "upsert", "settings", "set", "assoc"):
+            sys.exit(f"{fn}: shape is crud, upsert, settings, set or assoc")
         params = dict(src.get("params") or {})
         fields = src.get("fields") or {}
         # params: {source: {field: attributes.source}}: a placeholder a body
@@ -402,7 +424,7 @@ def build_kinds(cfg, base, gaps, ctx):
             sys.exit(f"{fn}: unread (why it is never read) is for a settings kind with an update and no read")
         need = {"crud": ("create", "read", "delete") if not src.get("forget") else ("create", "read"), "upsert": ("read", "delete"),
                 "settings": ("update",) if src.get("unread") else ("read", "update") if not src.get("state") else ("read",),
-                "set": ("create", "read", "delete")}[shape]
+                "set": ("create", "read", "delete"), "assoc": ("create", "read", "delete")}[shape]
         rest_ops, gql_ops = [], []
         # A set's element calls name the element: its key's placeholder, and
         # others filled from the element's fields.
@@ -476,8 +498,19 @@ def build_kinds(cfg, base, gaps, ctx):
             sys.exit(f"{fn}: an upsert kind needs update or create")
         if rest_ops and gql_ops and shape != "crud":
             sys.exit(f"{fn}: a kind of GraphQL and REST calls both is crud")
-        if shape == "set" and gql_ops:
-            sys.exit(f"{fn}: a set kind's calls are REST")
+        if shape in ("set", "assoc") and gql_ops:
+            sys.exit(f"{fn}: a {shape} kind's calls are REST")
+        if src.get("link"):
+            # The link is read back on its parent, as an ID there
+            # (descriptor Link: a volume's droplet_ids, a reserved IP's
+            # droplet), not as a list of links.
+            ln = dict(src["link"])
+            known = {"at", "key", "one", "field"}
+            if shape != "assoc" or set(ln) - known or not ln.get("at") or not ln.get("field"):
+                sys.exit(f"{fn}: link is an assoc kind's, with at and field (and key, one)")
+            if str(ln["field"]).split(".")[0] not in fields:
+                sys.exit(f"{fn}: link.field {ln['field']} is not a field")
+            desc["link"] = {k_: (str(v).replace(".", "/") if k_ in ("at", "key") else v) for k_, v in ln.items()}
         if params:
             desc["params"] = []
             for p, ps in params.items():

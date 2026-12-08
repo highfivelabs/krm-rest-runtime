@@ -9,8 +9,9 @@ import (
 )
 
 // validateRequest checks a call's Request (Op.Request): a REST create,
-// update or delete of a crud, upsert or settings kind, which sends nothing
-// else as its body.
+// update or delete of a crud, upsert or settings kind, or an assoc's create
+// or undo (DigitalOcean's {"type": "attach", "droplet_id": ...}), which
+// sends nothing else as its body.
 func (k *Kind) validateRequest(op *Op) error {
 	if op.Request == nil {
 		return nil
@@ -19,8 +20,8 @@ func (k *Kind) validateRequest(op *Op) error {
 	if op != k.Create && op != k.Update && op != k.Delete && !k.isActionOp(op) {
 		return fmt.Errorf("%s: request is for a create, an update, a delete or an action's call", where)
 	}
-	if k.Shape != CRUD && k.Shape != Upsert && k.Shape != Settings || op.GraphQL != nil || k.Element != nil || k.Order != nil {
-		return fmt.Errorf("%s: request is for a REST call of a crud, upsert or settings kind", where)
+	if k.Shape != CRUD && k.Shape != Upsert && k.Shape != Settings && !k.assocOp(op) || op.GraphQL != nil || k.Element != nil || k.Order != nil {
+		return fmt.Errorf("%s: request is for a REST call of a crud, upsert or settings kind, or an assoc's create or delete", where)
 	}
 	if op.Body != nil || op.SendBody || op.BodyArray || op.BareBody || op.Carry != nil || k.Multipart != nil {
 		return fmt.Errorf("%s: request is the whole body: not with body, sendBody, bodyArray, bareBody, carry or multipart", where)

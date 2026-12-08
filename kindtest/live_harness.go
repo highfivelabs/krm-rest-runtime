@@ -1160,31 +1160,23 @@ func (r *liveRun) forceDelete(ctx context.Context, k *descriptor.Kind, params ma
 	if err != nil {
 		return err // a CRUD object never given an ID was never made
 	}
-	var body any
-	query := k.Delete.QueryOf(params)
 	if k.Shape == descriptor.Assoc {
 		// The link the spec describes, undone as the reconciler undoes it.
-		link := bodyOf(k, spec)
-		if k.Delete.SendBody {
-			body = reconciler.Request(k, k.Delete, link)
-		} else {
-			body = reconciler.Request(k, k.Delete, nil)
+		return (&reconciler.Reconciler{Kind: k}).Undo(ctx, r.api, params, bodyOf(k, spec))
+	}
+	query := k.Delete.QueryOf(params)
+	params = r.withCurrent(ctx, k, params)
+	body := reconciler.DeleteBody(k, params, bodyOf(k, spec))
+	if len(k.Delete.Carry) > 0 {
+		// What the delete names as the API has it now (a blob sha).
+		cur, err := r.readObject(ctx, k, params, spec)
+		if errors.Is(err, rest.ErrNotFound) {
+			return nil
 		}
-		query = k.Delete.QueryFrom(link, params)
-	} else {
-		params = r.withCurrent(ctx, k, params)
-		body = reconciler.DeleteBody(k, params, bodyOf(k, spec))
-		if len(k.Delete.Carry) > 0 {
-			// What the delete names as the API has it now (a blob sha).
-			cur, err := r.readObject(ctx, k, params, spec)
-			if errors.Is(err, rest.ErrNotFound) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			body = reconciler.Request(k, k.Delete, reconciler.Carried(k.Delete, reconciler.DeleteFields(k, params, bodyOf(k, spec)), cur, spec))
+		if err != nil {
+			return err
 		}
+		body = reconciler.Request(k, k.Delete, reconciler.Carried(k.Delete, reconciler.DeleteFields(k, params, bodyOf(k, spec)), cur, spec))
 	}
 	if _, err := r.api.DoWith(ctx, k.Delete.Method, rest.WithQuery(path, query), body, k.Delete.HeadersOf(params)); err != nil && !errors.Is(err, rest.ErrNotFound) {
 		return err
