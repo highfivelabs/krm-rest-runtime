@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -23,7 +25,11 @@ import (
 //	fieldRefs:
 //	  zoneID: {kind: Zone, name: my-zone}                     # its status.id
 //	  workerName: {kind: Worker, name: w, fieldPath: spec.name}
+//	  scope.workspace_id: {kind: Workspace, name: ws}         # a nested field
 //
+// A dotted key fills the field it names inside an object in the spec
+// (scope.workspace_id is spec.scope.workspace_id), making the objects on the
+// way where they are not set; never a list's item.
 // kind names one of the vendor's kinds (apiVersion too, where the name is in
 // more than one group); fieldPath defaults to status.id. A status field is
 // taken only once the object is Ready; a spec field at once. Until every
@@ -84,10 +90,17 @@ func (r *Reconciler) resolveRefs(ctx context.Context, obj *unstructured.Unstruct
 	sort.Strings(fields)
 	resolved := map[string]any{}
 	for _, field := range fields {
-		if field == FieldRefs || field == "secretRefs" || field == "connectionRef" || field == WriteSecretRef {
+		path := strings.Split(field, ".")
+		switch path[0] {
+		case FieldRefs, "secretRefs", "connectionRef", WriteSecretRef:
 			return nil, fmt.Errorf("fieldRefs.%s: not a field fieldRefs can fill", field)
 		}
-		if v, set := spec[field]; set && v != nil && v != "" {
+		if slices.Contains(path, "") {
+			return nil, fmt.Errorf("fieldRefs.%s: not a field name", field)
+		}
+		if v, set, err := unstructured.NestedFieldNoCopy(spec, path...); err != nil {
+			return nil, fmt.Errorf("fieldRefs.%s: spec.%s is not an object", field, strings.Join(path[:len(path)-1], "."))
+		} else if set && v != nil && v != "" {
 			return nil, fmt.Errorf("spec.%s is set and also in spec.fieldRefs: set one", field)
 		}
 		ref, _ := refs[field].(map[string]any)
@@ -99,7 +112,11 @@ func (r *Reconciler) resolveRefs(ctx context.Context, obj *unstructured.Unstruct
 			}
 			v = last[field]
 		}
-		spec[field] = v
+		// spec is a copy (NestedMap), so the objects made on the way stay
+		// out of the stored object.
+		if err := unstructured.SetNestedField(spec, runtime.DeepCopyJSONValue(v), path...); err != nil {
+			return nil, fmt.Errorf("fieldRefs.%s: %w", field, err)
+		}
 		resolved[field] = v
 	}
 	return resolved, nil

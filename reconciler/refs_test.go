@@ -4,7 +4,10 @@
 package reconciler_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,6 +58,16 @@ kinds:
   params: [{name: widget_id, field: widgetID}]
   id: {param: gadget_id, from: id}
   sample: {widgetID: "1", name: g1}
+- kind: Cog
+  group: things.example.hfl.dev
+  version: v1alpha1
+  plural: cogs
+  shape: crud
+  create: {method: POST, path: "/cogs"}
+  read: {method: GET, path: "/cogs/{cog_id}"}
+  delete: {method: DELETE, path: "/cogs/{cog_id}"}
+  id: {param: cog_id, from: id}
+  sample: {name: s1, scope: {type: widget, widget_id: "1"}}
 `
 
 type refEnv struct {
@@ -64,6 +77,7 @@ type refEnv struct {
 	recs   map[string]*reconciler.Reconciler
 	mu     sync.Mutex
 	calls  []string
+	bodies []string
 	ctx    context.Context
 	vendor *rest.Vendor
 }
@@ -79,7 +93,10 @@ func newRefEnv(t *testing.T, objs ...client.Object) *refEnv {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.mu.Lock()
 		e.calls = append(e.calls, r.Method+" "+r.URL.Path)
+		body, _ := io.ReadAll(r.Body)
+		e.bodies = append(e.bodies, string(body))
 		e.mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		api.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -272,5 +289,70 @@ func TestFieldRefsStayInTheNamespace(t *testing.T) {
 	_, reason, calls := e.reconcile("Gadget", "g")
 	if reason != reconciler.WaitingForReference || len(calls) != 0 {
 		t.Fatalf("reference to another namespace: reason %q, calls %v; want WaitingForReference and none", reason, calls)
+	}
+}
+
+// A dotted key fills a field inside an object in the spec: the rest of the
+// object is kept, the stored spec is not changed, and status.resolvedRefs
+// keeps the dotted key.
+func TestFieldRefsFillANestedField(t *testing.T) {
+	cog := obj("Cog", "s", map[string]any{"name": "s1",
+		"scope":     map[string]any{"type": "widget"},
+		"fieldRefs": map[string]any{"scope.widget_id": map[string]any{"kind": "Widget", "name": "w"}}})
+	widget := obj("Widget", "w", map[string]any{"name": "w1"})
+	e := newRefEnv(t, cog, widget)
+	if _, reason, calls := e.reconcile("Cog", "s"); reason != reconciler.WaitingForReference || len(calls) != 0 {
+		t.Fatalf("before the Widget: reason %q, calls %v; want WaitingForReference and none", reason, calls)
+	}
+	w, _, _ := e.reconcile("Widget", "w")
+	wid, _, _ := unstructured.NestedString(w.Object, "status", "id")
+	e.bodies = nil
+	s, reason, calls := e.reconcile("Cog", "s")
+	if reason != "Created" || len(calls) == 0 || calls[0] != "POST /cogs" {
+		t.Fatalf("after the Widget: reason %q, calls %v", reason, calls)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal([]byte(e.bodies[0]), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if scope, _ := sent["scope"].(map[string]any); scope["type"] != "widget" || scope["widget_id"] != wid {
+		t.Errorf("sent scope = %v, want type widget and widget_id %s", sent["scope"], wid)
+	}
+	if rr, _, _ := unstructured.NestedMap(s.Object, "status", "resolvedRefs"); rr["scope.widget_id"] != wid {
+		t.Errorf("status.resolvedRefs = %v, want scope.widget_id %s", rr, wid)
+	}
+	if scope, _, _ := unstructured.NestedMap(s.Object, "spec", "scope"); len(scope) != 1 {
+		t.Errorf("the resolved value was written into the spec: scope %v", scope)
+	}
+}
+
+// A dotted key makes the objects on its way, and is refused where the
+// nested field is set too, where the way runs through a value that is not
+// an object, and where it starts at one of the controller's own fields.
+func TestFieldRefsNestedRules(t *testing.T) {
+	ref := map[string]any{"kind": "Widget", "name": "w"}
+	made := obj("Cog", "made", map[string]any{"name": "s1",
+		"fieldRefs": map[string]any{"scope.widget_id": ref}})
+	both := obj("Cog", "both", map[string]any{"name": "s1", "scope": map[string]any{"widget_id": "1"},
+		"fieldRefs": map[string]any{"scope.widget_id": ref}})
+	scalar := obj("Cog", "scalar", map[string]any{"name": "s1", "scope": "x",
+		"fieldRefs": map[string]any{"scope.widget_id": ref}})
+	own := obj("Cog", "own", map[string]any{"name": "s1",
+		"fieldRefs": map[string]any{"connectionRef.name": ref}})
+	empty := obj("Cog", "empty", map[string]any{"name": "s1",
+		"fieldRefs": map[string]any{"scope..widget_id": ref}})
+	widget := obj("Widget", "w", map[string]any{"name": "w1"})
+	e := newRefEnv(t, made, both, scalar, own, empty, widget)
+	w, _, _ := e.reconcile("Widget", "w")
+	wid, _, _ := unstructured.NestedString(w.Object, "status", "id")
+	e.bodies = nil
+	if _, reason, _ := e.reconcile("Cog", "made"); reason != "Created" || !strings.Contains(e.bodies[0], `"widget_id":"`+wid+`"`) {
+		t.Errorf("made: reason %q, body %v", reason, e.bodies)
+	}
+	for _, name := range []string{"both", "scalar", "own", "empty"} {
+		_, reason, calls := e.reconcile("Cog", name)
+		if reason != "InvalidSpec" || len(calls) != 0 {
+			t.Errorf("%s: reason %q, calls %v; want InvalidSpec and no calls", name, reason, calls)
+		}
 	}
 }
