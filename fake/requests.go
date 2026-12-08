@@ -314,6 +314,16 @@ func linkMatches(q map[string]string, got url.Values, link map[string]any) bool 
 // (PagerDuty's change_tags: {"add": [...]} or {"remove": [...]}).
 func (s *Server) undoRoute(rt *route, req *http.Request) *route {
 	k := rt.kind
+	if rt.role == assocAdd && k.Delete != nil && k.Delete.Method == rt.method && !strings.Contains(k.Delete.Path, "{") && req.URL.EscapedPath() == k.Delete.Path {
+		// The undo is a call on a path of its own that the create's
+		// template matches too: DigitalOcean moves a resource out of a
+		// project into the default one, POST /v2/projects/default/resources.
+		for i := range s.routes {
+			if r := &s.routes[i]; r.kind == k && r.role == assocDel {
+				return r
+			}
+		}
+	}
 	if rt.role != assocAdd || k.Delete == nil || k.Delete.BodyEnvelope == "" || req.Body == nil {
 		return rt
 	}

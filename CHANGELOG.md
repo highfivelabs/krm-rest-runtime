@@ -22,6 +22,22 @@ in the pull requests (#1 to #34).
 
 ### Added
 
+- `link` on an assoc kind (BND-233): a link made and undone by calls and
+  read back as an ID on its parent (DigitalOcean's volume attachment, read
+  as the volume's `droplet_ids`; a reserved IP assignment, read as the IP's
+  `droplet`). A spec changed since it was last applied undoes the old link
+  and makes the new one, and an undo is sent only while the link is there.
+- An assoc's `create` and `delete` take `request` (the whole body, built
+  from the spec) and `await` (the operation the call answers, read until
+  done), as an action's calls do. Hand-written kinds (`hack/gen/kinds/`)
+  take `shape: assoc`, `link` and `await`.
+- The fake answers a link kind's parent read from its links, tells a
+  link's calls from other kinds' actions on the same path by their literal
+  values, and answers an assoc's undo on a literal path the create's
+  template matches too (`/v2/projects/default/resources`).
+- `Reconciler.Undo`: a live test's cleanup undoes an assoc's link as
+  deleting its object does, building and awaiting the call.
+
 - `krm.hfl.dev/reconcile-policy: observe` works for element, association,
   set and SQL kinds: their own sync runs with an API client that sends
   only the kind's reads and refuses every other call before it leaves.

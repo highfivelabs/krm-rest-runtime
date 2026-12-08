@@ -71,10 +71,14 @@ type route struct {
 // Server is the fake API.
 type Server struct {
 	// acts are the action calls and awaited operations (action.go).
-	acts   actions
-	mu     sync.Mutex
-	routes []route
-	store  map[string]map[string]any
+	acts actions
+	// links are the calls of assoc kinds read back on a parent, and
+	// linkParent the parent's read path of each link they made (link.go).
+	links      []route
+	linkParent map[string]string
+	mu         sync.Mutex
+	routes     []route
+	store      map[string]map[string]any
 	// owner is, by stored path, the kind that made it and the path
 	// parameters it was made with: a find read lists its kind's objects
 	// whose parameters agree with the list's (GitHub's role teams are
@@ -115,7 +119,7 @@ type owned struct {
 
 func New(f *descriptor.File) *Server {
 	f = f.Reconcilable() // a draft's calls are guesses: no routes for them
-	s := &Server{owner: map[string]owned{}, store: map[string]map[string]any{}, nextID: 270000000, Calls: map[string]int{}, prepared: map[string]map[int]bool{}, deleted: map[string]*descriptor.Kind{},
+	s := &Server{owner: map[string]owned{}, store: map[string]map[string]any{}, linkParent: map[string]string{}, nextID: 270000000, Calls: map[string]int{}, prepared: map[string]map[int]bool{}, deleted: map[string]*descriptor.Kind{},
 		gql: map[string]gqlRoute{}, gqlPaths: map[string]bool{}, batches: map[string]map[string]any{}}
 	s.sql = newSQLState(f)
 	s.seedHolders(f)
@@ -150,6 +154,9 @@ func New(f *descriptor.File) *Server {
 		switch {
 		case k.Unread != "":
 			add(k.Update, unreadWrite) // nothing else: it is never read
+			continue
+		case k.Link != nil:
+			s.addLinkRoutes(k)
 			continue
 		case k.Shape == descriptor.Assoc:
 			add(k.Create, assocAdd)
@@ -302,6 +309,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	s.seed(path)
 	if req.Method == http.MethodPost && s.gqlPaths[path] {
 		s.serveGraphQL(w, req)
+		return
+	}
+	if s.serveLink(w, req, path) {
 		return
 	}
 	if s.serveAction(w, req, path) {
@@ -529,6 +539,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		s.replyList(w, k.ListAt(), out)
 	case rt.role == assocAdd:
 		s.store[AssocKey(k, body)] = clone(body)
+		if rt.op.Await != nil {
+			s.answerOp(w, rt.op)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	case rt.role == assocList:
@@ -551,6 +565,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	case rt.role == assocDel:
 		delete(s.store, AssocKey(k, body))
+		if rt.op.Await != nil {
+			s.answerOp(w, rt.op)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	case rt.role == replace:
