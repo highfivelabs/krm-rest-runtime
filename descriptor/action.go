@@ -54,6 +54,16 @@ type Await struct {
 	Timeout int `json:"timeout,omitempty"`
 }
 
+func (a *Await) validate() error {
+	if a.ID == "" || a.Status == "" || len(a.Done) == 0 || !strings.Contains(a.Path, "{id}") {
+		return fmt.Errorf("await needs id, a path with {id}, status and done")
+	}
+	if a.Timeout < 0 {
+		return fmt.Errorf("await.timeout is seconds, not negative")
+	}
+	return nil
+}
+
 // AwaitTimeoutDefault is Await.Timeout's default, in seconds.
 const AwaitTimeoutDefault = 600
 
@@ -140,8 +150,13 @@ func (k *Kind) validateActions() error {
 		if len(op.When) > 0 && !k.isActionOp(op) {
 			return fmt.Errorf("%s %s: when is for an action's call", op.Method, op.Path)
 		}
-		if op.Await != nil && !k.isActionOp(op) {
-			return fmt.Errorf("%s %s: await is for an action's call", op.Method, op.Path)
+		if op.Await != nil && !k.isActionOp(op) && !k.assocOp(op) {
+			return fmt.Errorf("%s %s: await is for an action's call, or an assoc's create or delete", op.Method, op.Path)
+		}
+		if op.Await != nil && k.assocOp(op) {
+			if err := op.Await.validate(); err != nil {
+				return fmt.Errorf("%s %s: %w", op.Method, op.Path, err)
+			}
 		}
 	}
 	if len(k.Actions) == 0 {
@@ -187,11 +202,8 @@ func (k *Kind) validateActions() error {
 				return fmt.Errorf("%s: request or body, not both", where)
 			}
 			if aw := c.Await; aw != nil {
-				if aw.ID == "" || aw.Status == "" || len(aw.Done) == 0 || !strings.Contains(aw.Path, "{id}") {
-					return fmt.Errorf("%s: await needs id, a path with {id}, status and done", where)
-				}
-				if aw.Timeout < 0 {
-					return fmt.Errorf("%s: await.timeout is seconds, not negative", where)
+				if err := aw.validate(); err != nil {
+					return fmt.Errorf("%s: %w", where, err)
 				}
 			}
 		}
