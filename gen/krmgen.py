@@ -69,15 +69,18 @@ class Spec:
         for p, ops in self.doc.get("paths", {}).items():
             yield (p[len(self.strip):] if self.strip and p.startswith(self.strip) else p), p, ops
 
-    def body_schema(self, op):
+    def body_schema(self, op, variant=None):
+        """The request body's schema, flattened. variant names a field: of a
+        oneOf/anyOf body, only the one variant that has it is kept
+        (DigitalOcean's droplet create: one droplet's `name`, not `names`)."""
         rb = self.ref((op or {}).get("requestBody") or {})
         content = rb.get("content") or {}
         for ct in ("application/json", "application/json; charset=utf-8", "application/vnd.api+json"):
             if ct in content:
-                return self.flatten(content[ct].get("schema") or {})
+                return self.flatten(self.variant(content[ct].get("schema") or {}, variant))
         for ct, v in content.items():
             if "json" in ct:
-                return self.flatten(v.get("schema") or {})
+                return self.flatten(self.variant(v.get("schema") or {}, variant))
         if self.form_bodies:
             # The API takes JSON for operations the spec describes only as a
             # form (GitLab's Grape endpoints that also accept an upload): the
@@ -106,6 +109,23 @@ class Spec:
             if props:
                 return {"type": "object", "properties": props, "required": req}
         return None
+
+    def variant(self, s, field):
+        """s with only the oneOf/anyOf variant that has field (None: s)."""
+        if not field:
+            return s
+        while isinstance(s, dict) and "$ref" in s:
+            s = self.ref({"$ref": s["$ref"]})
+        alts = (s or {}).get("oneOf") or (s or {}).get("anyOf")
+        if not alts:
+            raise ValueError(f"no oneOf or anyOf to pick the variant with {field} from")
+        keep = [a for a in alts if field in (self.flatten(a).get("properties") or {})]
+        if len(keep) != 1:
+            raise ValueError(f"{len(keep)} variants have {field}; it must name one")
+        rest = {k: v for k, v in s.items() if k not in ("oneOf", "anyOf", "discriminator")}
+        if not rest.get("properties"):
+            return keep[0]
+        return {"allOf": [rest, keep[0]]}
 
     def multipart_schema(self, op, files=()):
         """Return (schema, file_fields) for a multipart/form-data requestBody,
@@ -1249,6 +1269,9 @@ def build(cfg, base):
     any_value = ov.get("anyValue") or {}
     any_value_used = set()
     extra_fields = ov.get("extraFields") or {}
+    # A oneOf/anyOf create body: the variant, named by a field only it has,
+    # that the kind is (DigitalOcean's one droplet, not several).
+    variants, variants_used = ov.get("variants") or {}, set()
     extra_fields_used = set()
     id_from_used = set()
     write_only_used = set()
@@ -1258,6 +1281,7 @@ def build(cfg, base):
     actions_used = set()
     create_only_used = set()
     compare_used = set()
+    settle, settle_used = ov.get("settle") or {}, set()
     keep_slashes_used = set()
     envelope_used = set()
     secret_outputs_used = set()
@@ -1345,7 +1369,12 @@ def build(cfg, base):
             body = sp.flatten(mp_sch)
             multipart_used.add(item)
         else:
-            body = sp.flatten(sp.body_schema(body_op) or {"type": "object", "properties": {}})
+            try:
+                body = sp.flatten(sp.body_schema(body_op, variants.get(item)) or {"type": "object", "properties": {}})
+            except ValueError as e:
+                sys.exit(f"overrides.variants: {item}: {e}")
+            if item in variants:
+                variants_used.add(item)
         if r.get("createBody"):
             body = {"type": "object", "properties": {}}  # the create's body is the template, filled from the path
         if item in extra_fields:
@@ -1779,6 +1808,15 @@ def build(cfg, base):
             imm = {k for k, v in bprops.items() if isinstance(v, dict) and sp.ref(v).get("x-immutable") and k not in wo and k not in fields}
             if imm:
                 desc["createOnly"] = sorted(imm | set(desc.get("createOnly") or ()))
+        if item in settle:
+            # Made or changed after the call answers: done only when a read's
+            # status says so (DigitalOcean's droplet: new, then active).
+            st = dict(settle[item] or {})
+            known = {"field", "ready", "failed", "timeout"}
+            if set(st) - known or not st.get("field") or not st.get("ready") or r["shape"] not in ("crud", "upsert", "settings"):
+                sys.exit(f"overrides.settle: {item}: a crud, upsert or settings kind's {{field, ready, failed, timeout}}, with field and ready")
+            desc["settle"] = {k_: (list(v) if isinstance(v, list) else str(v)) for k_, v in st.items()}
+            settle_used.add(item)
         if item in (ov.get("compare") or {}):
             # Fields read back in another form than written (GitLab's
             # application scopes: a string in, an array out).
@@ -2127,6 +2165,12 @@ def build(cfg, base):
     unused = sorted(set(ov.get("omitUnchanged") or {}) - omit_unchanged_used)
     if unused:
         sys.exit(f"overrides.omitUnchanged: no generated kind updates {', '.join(unused)}")
+    unused = sorted(set(settle) - settle_used)
+    if unused:
+        sys.exit(f"overrides.settle: no generated kind at {', '.join(unused)}")
+    unused = sorted(set(variants) - variants_used)
+    if unused:
+        sys.exit(f"overrides.variants: no generated kind at {', '.join(unused)}")
     unused = sorted(set(ov.get("compare") or {}) - compare_used)
     if unused:
         sys.exit(f"overrides.compare: no generated kind reads {', '.join(unused)}")

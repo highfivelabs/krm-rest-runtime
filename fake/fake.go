@@ -1106,12 +1106,21 @@ func markAbsent(k *descriptor.Kind, obj map[string]any) bool {
 // withServerFields is obj with the fields the API sets itself (the kind's
 // ServerFields) where obj has none of its own.
 func withServerFields(k *descriptor.Kind, obj map[string]any) map[string]any {
-	if len(k.ServerFields) == 0 || k.BodyField != "" {
+	if (len(k.ServerFields) == 0 && k.Settle == nil) || k.BodyField != "" {
 		return obj
 	}
 	out := make(map[string]any, len(obj)+len(k.ServerFields))
 	for f, v := range k.ServerFields {
 		out[f] = v
+	}
+	if st := k.Settle; st != nil {
+		// Done as soon as it is made: the status is the first ready one,
+		// unless the object holds its own (Put).
+		at := strings.ReplaceAll(st.Field, ".", "/")
+		if descriptor.Dig(obj, at) == nil {
+			out = clone(out)
+			setSlash(out, at, st.Ready[0])
+		}
 	}
 	for f, v := range obj {
 		out[f] = v

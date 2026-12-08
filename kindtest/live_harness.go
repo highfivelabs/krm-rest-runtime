@@ -1469,6 +1469,9 @@ func (r *liveRun) missingCreds(lk *LiveKind) []string {
 // settleWait is how long a step waits for an asynchronous object's status
 // (sql.settle): its timeout; none for other kinds.
 func settleWait(k *descriptor.Kind) time.Duration {
+	if k.Settle != nil {
+		return k.Settle.TimeoutOf()
+	}
 	if k.SQL == nil || k.SQL.Settle == nil {
 		return 0
 	}

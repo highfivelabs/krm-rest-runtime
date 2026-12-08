@@ -353,6 +353,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return r.fail(ctx, obj, "SecretWriteFailed", err, params)
 		}
 	}
+	if st := r.Kind.Settle; st != nil {
+		// Made or changed, and still on its way (a droplet's status new):
+		// done only when the read says so (descriptor.Settle).
+		got := st.StatusOf(observed)
+		if descriptor.SettleIn(st.Failed, got) {
+			return r.fail(ctx, obj, "SyncFailed", fmt.Errorf("%s is %s", st.Field, got), params)
+		}
+		if !descriptor.SettleIn(st.Ready, got) {
+			msg := fmt.Sprintf("%s is %q; waiting for %s", st.Field, got, strings.Join(st.Ready, " or "))
+			if err := r.writeApplied(ctx, obj, params, observed, hash, condition("Ready", metav1.ConditionFalse, SettlingReason, msg)); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: SettleRetry}, nil
+		}
+	}
 	if rot != nil {
 		// The new token is in the Secret: the old one goes once the status
 		// names the new one.
@@ -1397,6 +1412,12 @@ func (r *Reconciler) apiClient(ctx context.Context, obj *unstructured.Unstructur
 }
 
 func (r *Reconciler) ready(ctx context.Context, obj *unstructured.Unstructured, params map[string]string, observed map[string]any, action, hash string) error {
+	return r.writeApplied(ctx, obj, params, observed, hash, condition("Ready", metav1.ConditionTrue, strings.ToUpper(action[:1])+action[1:], ""))
+}
+
+// writeApplied writes the status of a sync that applied the spec (hash):
+// the resource as observed, and the Ready condition cond.
+func (r *Reconciler) writeApplied(ctx context.Context, obj *unstructured.Unstructured, params map[string]string, observed map[string]any, hash string, cond map[string]any) error {
 	status := map[string]any{"appliedHash": hash}
 	if r.Kind.ID != nil {
 		status["id"] = params[r.Kind.ID.Param]
@@ -1439,7 +1460,7 @@ func (r *Reconciler) ready(ctx context.Context, obj *unstructured.Unstructured, 
 		status[RotationStatus] = rot // a rotating token's expiry and the tokens to retire
 	}
 	status["observedGeneration"] = obj.GetGeneration()
-	status["conditions"] = []any{condition("Ready", metav1.ConditionTrue, strings.ToUpper(action[:1])+action[1:], "")}
+	status["conditions"] = []any{cond}
 	return r.writeStatus(ctx, obj, status)
 }
 
