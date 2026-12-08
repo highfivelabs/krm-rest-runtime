@@ -2874,10 +2874,16 @@ def cel_typed(p):
     return True
 
 
+ID_NAME = re.compile(r"(^id|_id|[a-z0-9]Id|ID)$")
+
+
 def required_rules(required, param_fields, props):
     """CEL rules for required spec fields that a reference may fill instead,
     and the fields that stay plainly required (a name or a type CEL cannot
-    reach)."""
+    reach). An ID a spec object requires (scope.workspace_id: a name that
+    is id or ends in _id, Id or ID, the fields a reference fills) may come
+    from a dotted fieldRefs key instead: it leaves the object's required
+    list for a rule on the spec, checked where the object is set."""
     rules, plain = [], []
     for f in required:
         e = cel_escape(f)
@@ -2892,6 +2898,22 @@ def required_rules(required, param_fields, props):
             how += f" or spec.secretRefs.{f}"
         rules.append({"rule": f"has(self.{e}) || " + " || ".join(alts),
                       "message": f"spec.{f} is required (or set it from {how})"})
+    for f in sorted(props):
+        obj, e = props[f], cel_escape(f)
+        if e is None or f in ("fieldRefs", "secretRefs", "connectionRef", "writeSecretRef") or not isinstance(obj, dict) \
+                or obj.get("type") != "object" or not obj.get("properties") or not obj.get("required"):
+            continue
+        keep = []
+        for n in obj["required"]:
+            sub, ne = obj["properties"].get(n) or {}, cel_escape(n)
+            if ne is None or "." in n or not ID_NAME.search(n) or sub.get("type") not in ("string", "integer"):
+                keep.append(n)
+                continue
+            rules.append({"rule": f"!has(self.{e}) || has(self.{e}.{ne}) || (has(self.fieldRefs) && '{f}.{n}' in self.fieldRefs)",
+                          "message": f"spec.{f}.{n} is required (or set it from spec.fieldRefs.{f}.{n})"})
+        if keep != obj["required"]:
+            # A copy: a schema may be shared between kinds.
+            props[f] = {**obj, "required": keep} if keep else {k: v for k, v in obj.items() if k != "required"}
     return rules, plain
 
 

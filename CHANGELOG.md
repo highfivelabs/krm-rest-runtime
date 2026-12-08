@@ -20,8 +20,33 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-08
+
 ### Added
 
+- `settle` on a REST kind (BND-236): a resource made or changed after the
+  call answers (DigitalOcean's droplet: `status: new`, then `active`) is
+  Ready only once a read's status is one of `ready`. Until then it is
+  `Settling`, read again every 15s; one of `failed` fails the sync. krmgen
+  `overrides.settle`; the fake answers the first ready status; the live
+  harness waits up to `timeout`.
+- krmgen `overrides.variants: {<item path>: <field>}`: of a `oneOf`/`anyOf`
+  create body, only the variant with the field (DigitalOcean's one droplet,
+  `name`, not several, `names`).
+
+## [0.26.0] - 2026-12-08
+
+### Added
+
+- `spec.fieldRefs` fills a field inside an object with a dotted key:
+  `scope.workspace_id: {kind: Workspace, name: ws}` sets
+  `spec.scope.workspace_id`, making `spec.scope` where it is not set. A
+  value set there as well is refused, as for a top-level field, and
+  `status.resolvedRefs` keeps the dotted key. The generator turns an ID
+  that a spec object requires (`id`, or a name ending in `_id`, `Id` or
+  `ID`) into a CEL rule that a dotted fieldRefs key also meets (BND-220).
+  A vendor repository picks it up on its next `generate`; nothing else to
+  do.
 - `link` on an assoc kind (BND-233): a link made and undone by calls and
   read back as an ID on its parent (DigitalOcean's volume attachment, read
   as the volume's `droplet_ids`; a reserved IP assignment, read as the IP's
@@ -37,15 +62,6 @@ in the pull requests (#1 to #34).
   template matches too (`/v2/projects/default/resources`).
 - `Reconciler.Undo`: a live test's cleanup undoes an assoc's link as
   deleting its object does, building and awaiting the call.
-- `settle` on a REST kind (BND-236): a resource made or changed after the
-  call answers (DigitalOcean's droplet: `status: new`, then `active`) is
-  Ready only once a read's status is one of `ready`. Until then it is
-  `Settling`, read again every 15s; one of `failed` fails the sync. krmgen
-  `overrides.settle`; the fake answers the first ready status; the live
-  harness waits up to `timeout`.
-- krmgen `overrides.variants: {<item path>: <field>}`: of a `oneOf`/`anyOf`
-  create body, only the variant with the field (DigitalOcean's one droplet,
-  `name`, not several, `names`).
 
 ## [0.25.0] - 2026-12-07
 
