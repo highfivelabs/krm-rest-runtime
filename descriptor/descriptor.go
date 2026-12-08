@@ -787,6 +787,9 @@ type Kind struct {
 	// Actions: fields the API changes by calls of their own rather than
 	// by the update (action.go).
 	Actions []Action `json:"actions,omitempty"`
+	// Settle: the resource is done only when a read's status says so
+	// (settle.go).
+	Settle *Settle `json:"settle,omitempty"`
 }
 
 // CompareSplitSpace: a string of space-separated words, read back as an
@@ -1030,6 +1033,9 @@ func (k *Kind) validate() error {
 		}
 	}
 	if err := k.validateActions(); err != nil {
+		return err
+	}
+	if err := k.validateSettle(); err != nil {
 		return err
 	}
 	if k.Replace != nil && (k.Shape != CRUD || k.Update != nil) {

@@ -405,6 +405,13 @@ Beyond the shape, a descriptor can say:
   5s up to `timeout` seconds (600). The fake applies a call's request
   fields to the item, tells calls on one path apart by their literal
   values, and answers each awaited operation done.
+- `settle`, on a REST kind: the resource is made or changed after the call
+  answers, and done only when a read's `field` holds one of `ready`
+  (DigitalOcean's droplet answers its create with `status: new`). Until
+  then the object is Ready=False with reason `Settling`, its status says
+  what it waits for, and it is read again every 15s with nothing sent; one
+  of `failed` fails the sync. The fake answers the first `ready` status,
+  and a live test waits up to `timeout` (30m).
 - `compare`: fields read back in another form, and the rule that says when
   they are the same (`splitSpace`: `"api read_user"` and
   `["read_user", "api"]`; `enabledObject`: `true` and
@@ -906,6 +913,8 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 | `overrides.createQuery` | `{<item path>: {name: value}}`: query parameters every create sends (Okta's user create: `activate: false`, or it activates the user and emails it); the descriptor's `create.query` |
 | `overrides.deleteQuery` | `{<item path>: {name: value}}`: query parameters every delete sends (GitLab's `RepositoryFile`: `branch: "{branch}"`, `commit_message: "{commit_message}"`); the descriptor's `delete.query` |
 | `overrides.deleteOK` | `{<item path>: [409]}`: statuses a delete answers for a resource that goes only with its parent, counted as done: the object is let go and the resource left to its parent, as Terraform does (Cloudflare's latest `WorkerVersion` and active `WorkersDeployment`); the descriptor's `delete.ok` |
+| `overrides.settle` | `{<item path>: {field, ready, failed, timeout}}`: made or changed after the call answers, and done only when a read's `field` (dotted) holds one of `ready`: until then the object is Ready=False (`Settling`) and read again every 15s; one of `failed` fails the sync; `timeout` is how long a live test waits (default 30m). DigitalOcean's droplet (`status`: `new`, then `active`), database cluster (`creating`, then `online`); the descriptor's `settle` |
+| `overrides.variants` | `{<item path>: <field>}`: of a create body that is a `oneOf`/`anyOf`, only the one variant with this field is kept, instead of the union of every variant's fields (DigitalOcean's droplet create: `name`, one droplet, not `names`) |
 | `overrides.extraFields` | `{<item path>: {<field>: <schema>}}`: extra body fields injected into the request body schema when the OpenAPI spec omits them (e.g. `branch` and `commit_message` on GitLab's `RepositoryFile` multipart upload) |
 | `overrides.anyValue` | `{<item path>: ["custom_fields[].value"]}`: fields (dotted, `[]` for a list's items) that take any value, whatever the spec says: for a spec that describes a field wrongly (PagerDuty documents a custom field's `value` as an object; the API takes the bare value) |
 | `terraform.docsAlso` | `{<type>: [<other types>]}`: Terraform resources whose docs also describe a kind's fields, for a partial resource whose own docs do not (Grafana's `grafana_data_source_config`: `grafana_data_source`) |

@@ -22,6 +22,16 @@ in the pull requests (#1 to #34).
 
 ### Added
 
+- `settle` on a REST kind (BND-236): a resource made or changed after the
+  call answers (DigitalOcean's droplet: `status: new`, then `active`) is
+  Ready only once a read's status is one of `ready`. Until then it is
+  `Settling`, read again every 15s; one of `failed` fails the sync. krmgen
+  `overrides.settle`; the fake answers the first ready status; the live
+  harness waits up to `timeout`.
+- krmgen `overrides.variants: {<item path>: <field>}`: of a `oneOf`/`anyOf`
+  create body, only the variant with the field (DigitalOcean's one droplet,
+  `name`, not several, `names`).
+
 - `krm.hfl.dev/reconcile-policy: observe` works for element, association,
   set and SQL kinds: their own sync runs with an API client that sends
   only the kind's reads and refuses every other call before it leaves.
