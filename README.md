@@ -959,7 +959,9 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   is sent changes (`status.appliedHash`).
 - `spec.fieldRefs: {<field>: {kind, name, fieldPath}}` fills a spec field
   (a path parameter or a body field) from another object of the vendor's
-  in the same namespace: by default its `status.id`, once it is Ready
+  in the same namespace, and a dotted field fills one inside an object
+  (`scope.workspace_id: {kind: Workspace, name: ws}`, the objects on the
+  way made where they are not set): by default its `status.id`, once it is Ready
   (`fieldPath: spec.x` takes a spec field at once; `apiVersion` is needed
   only where the kind's name is in more than one group). Nothing is sent
   until every reference resolves; meanwhile the object is

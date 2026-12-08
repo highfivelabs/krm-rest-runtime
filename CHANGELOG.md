@@ -22,6 +22,15 @@ in the pull requests (#1 to #34).
 
 ### Added
 
+- `spec.fieldRefs` fills a field inside an object with a dotted key:
+  `scope.workspace_id: {kind: Workspace, name: ws}` sets
+  `spec.scope.workspace_id`, making `spec.scope` where it is not set. A
+  value set there as well is refused, as for a top-level field, and
+  `status.resolvedRefs` keeps the dotted key. The generator turns a scalar
+  that a spec object requires into a CEL rule that a dotted fieldRefs key
+  also meets (BND-220). A vendor repository picks it up on its next
+  `generate`; nothing else to do.
+
 - `krm.hfl.dev/reconcile-policy: observe` works for element, association,
   set and SQL kinds: their own sync runs with an API client that sends
   only the kind's reads and refuses every other call before it leaves.
