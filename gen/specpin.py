@@ -59,8 +59,9 @@ def check(spec, base):
 
 
 def download(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "krm-rest-runtime"})
-    with urllib.request.urlopen(req, timeout=120) as r:
+    # urllib's own User-Agent: Scaleway's site answers a name it does not
+    # know with a browser challenge.
+    with urllib.request.urlopen(url, timeout=120) as r:
         return r.read()
 
 
