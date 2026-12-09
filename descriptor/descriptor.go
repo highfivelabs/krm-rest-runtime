@@ -1159,7 +1159,7 @@ func (k *Kind) validate() error {
 		if !CompareRules[rule] {
 			return fmt.Errorf("compare.%s: unknown rule %q", f, rule)
 		}
-		if strings.Contains(f, "/") || strings.Contains(strings.ReplaceAll(strings.TrimSuffix(f, "[]"), "[].", "."), "[]") || strings.Contains(f, "..") || strings.HasPrefix(f, ".") {
+		if strings.Contains(f, "/") || strings.Contains(strings.ReplaceAll(trimEach(f, rule), "[].", "."), "[]") || strings.Contains(f, "..") || strings.HasPrefix(f, ".") {
 			return fmt.Errorf("compare.%s: a field, dotted inside objects, [] for each element of a list (stages[].startEventLabelId)", f)
 		}
 	}
@@ -1759,4 +1759,13 @@ func PickField(body map[string]any, path string) (map[string]any, bool) {
 	}
 	out, _ := res.(map[string]any)
 	return out, true
+}
+
+// trimEach is a compare path without a final [] where its rule is for each
+// value of a list: a list of slugs read back as the objects they name.
+func trimEach(path, rule string) string {
+	if rule == CompareSlugObject {
+		return strings.TrimSuffix(path, "[]")
+	}
+	return path
 }

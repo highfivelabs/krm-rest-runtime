@@ -379,7 +379,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			// is the kind's whose object it sends, and before anything is
 			// written the read answers each of them, empty.
 			if req.Method == http.MethodGet {
-				if _, stored := s.store[path]; !stored {
+				if _, stored := s.store[path]; !stored && s.pick(cands, path).kind.Shape == descriptor.Settings {
 					out := map[string]any{}
 					for env := range envelopes {
 						setPath(out, env, map[string]any{})
