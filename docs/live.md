@@ -61,9 +61,12 @@ The secret's payload is a JSON object: the vendor's Connection Secret keys,
 plus `baseURL` where the API has no single host, plus whatever `live.yaml`
 reads with `{{cred:KEY}}` (GitHub's test organization, Atlas's organization
 ID). Every vendor's secret is `krm-live-<vendor>` in the project `$KRM_LIVE_PROJECT` names
-(`project:` in live.yaml; `KRM_LIVE_PROJECT` overrides it). Only the
-offload runner's service account and the builder should be able to read
-them (`roles/secretmanager.secretAccessor` on each secret, not the project):
+(`project:` in live.yaml; `KRM_LIVE_PROJECT` overrides it). On our
+accounts they are read, per secret and not per project, by the vendor
+repository's `live-<vendor>@` (its GitHub `live` environment) and by
+`offload-live@`, the identity of the offload VMs that run live tests (tf-infra
+`terraform/gcp/krm-live`). `offload-runner@`, which runs pull request code,
+reads none of them:
 
 | Vendor | Secret | JSON keys | Account |
 | --- | --- | --- | --- |
@@ -97,6 +100,17 @@ task live:secret VENDOR=okta PROJECT=<another-project>   # another project
 ```
 
 ## Running
+
+Run live tests on an offload VM with the live identity (scripts
+`offload/README.md`, "Live tests"), and only on a branch you trust: all the
+code in the run can read the secrets.
+
+```sh
+offload run --identity live --dir <vendor repo> -- \
+  bash -c 'KRM_LIVE=1 go test -tags live -run TestEveryKindLive -v . ; rc=$?; mkdir -p offload-artifacts && cp -r hack/live offload-artifacts/; exit $rc'
+```
+
+The commands the VM runs, or any machine with its own read access:
 
 ```sh
 KRM_LIVE=1 go test -tags live -run TestEveryKindLive -v .                 # every listed kind
