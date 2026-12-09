@@ -107,7 +107,7 @@ code in the run can read the secrets.
 
 ```sh
 offload run --identity live --dir <vendor repo> -- \
-  bash -c 'KRM_LIVE=1 go test -tags live -run TestEveryKindLive -v . ; rc=$?; mkdir -p offload-artifacts && cp -r hack/live offload-artifacts/; exit $rc'
+  bash -c 'KRM_LIVE=1 KRM_LIVE_REQUIRE=1 go test -tags live -run TestEveryKindLive -v . ; rc=$?; mkdir -p offload-artifacts && cp -r hack/live offload-artifacts/; exit $rc'
 ```
 
 The commands the VM runs, or any machine with its own read access:
