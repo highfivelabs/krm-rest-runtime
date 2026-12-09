@@ -198,8 +198,8 @@ func TestActionsValidate(t *testing.T) {
 			k.Actions = []descriptor.Action{{Fields: []string{"size"}, Calls: []descriptor.Op{c}}}
 		}, "await needs"},
 		"when on delete": {func(k *descriptor.Kind) { k.Delete.When = map[string]string{"status": "off"} }, "when is for an action's call"},
-		"await on create": {func(k *descriptor.Kind) {
-			k.Create.Await = &descriptor.Await{ID: "a", Path: "/a/{id}", Status: "s", Done: []string{"d"}}
+		"await on read": {func(k *descriptor.Kind) {
+			k.Read.Await = &descriptor.Await{ID: "a", Path: "/a/{id}", Status: "s", Done: []string{"d"}}
 		}, "await is for an action's call"},
 	} {
 		k := base()

@@ -147,13 +147,20 @@ func (op *Op) Matches(cur, body map[string]any) bool {
 
 func (k *Kind) validateActions() error {
 	for _, op := range k.ops() {
+		if (op.Merge || op.Then != nil) && (op != k.Update || k.IsGraphQL()) {
+			return fmt.Errorf("%s %s: merge and then are for a REST update", op.Method, op.Path)
+		}
+		if t := op.Then; t != nil && (t.Method == "" || t.Path == "" || t.Lookup != nil && len(t.Lookup.Match) == 0) {
+			return fmt.Errorf("%s %s: then needs method and path, and a lookup needs match", op.Method, op.Path)
+		}
 		if len(op.When) > 0 && !k.isActionOp(op) {
 			return fmt.Errorf("%s %s: when is for an action's call", op.Method, op.Path)
 		}
-		if op.Await != nil && !k.isActionOp(op) && !k.assocOp(op) {
-			return fmt.Errorf("%s %s: await is for an action's call, or an assoc's create or delete", op.Method, op.Path)
+		creates := k.Shape == CRUD && op == k.Create
+		if op.Await != nil && !k.isActionOp(op) && !k.assocOp(op) && !creates {
+			return fmt.Errorf("%s %s: await is for an action's call, a crud kind's create, or an assoc's create or delete", op.Method, op.Path)
 		}
-		if op.Await != nil && k.assocOp(op) {
+		if op.Await != nil && (k.assocOp(op) || creates) {
 			if err := op.Await.validate(); err != nil {
 				return fmt.Errorf("%s %s: %w", op.Method, op.Path, err)
 			}

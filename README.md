@@ -184,7 +184,9 @@ Beyond the shape, a descriptor can say:
   and takes the element whose fields `adopt.match` gives (a value, or a
   `{field}` from the spec), then updates it as usual; the kind has
   `forget`, so deleting the object leaves it. The fake holds one already,
-  made from the kind's sample.
+  made from the kind's sample. With `adopt.id` (and an empty `match`) the
+  answer is one object, which names the resource in that field (a Portkey or
+  OpenRouter workspace's default guardrail ID).
 - `element`: the kind is one element of a list another resource holds,
   which the API reads and writes only as part of that resource. The kind
   reads the resource (`read`) and writes it (`update`; its `delete` is the
@@ -405,7 +407,21 @@ Beyond the shape, a descriptor can say:
   action/status, done: [completed], failed: [errored]}`), reading it every
   5s up to `timeout` seconds (600). The fake applies a call's request
   fields to the item, tells calls on one path apart by their literal
-  values, and answers each awaited operation done.
+  values, and answers each awaited operation done. A CRUD kind's `create`
+  may `await` too (a DigitalOcean droplet snapshot is an action): the object
+  is then found by `id.find`.
+- `merge: true` on an update: the write replaces the whole object, so what
+  the spec leaves unset is sent as the read answers it.
+- `then` on an update: a call that follows it (`{method, path, request,
+  lookup: {path, list, query, match}, numbers}`), for a change the API keeps
+  as a new version until another call makes it the one read (a Portkey
+  prompt). `request` may use `{answer.field}`, from the update's answer, and
+  `{found.field}`, from the element `lookup` finds; `numbers` are fields of
+  the request sent as numbers. Where the update answers no field the lookup
+  matches, there is nothing to follow up and the call is not made. A kind that is generated takes it from
+  `overrides.then`.
+- A `path` starting `/../` replaces the base URL's trailing version
+  (`/../v2/admin/...` against `https://host/v1`).
 - `link`, on an assoc: the link is read back on the parent it was made on,
   not as a list of links: `read` reads the parent, and the link exists when
   the ID in the spec's `field` is among those at `at` (a list:
@@ -416,7 +432,9 @@ Beyond the shape, a descriptor can say:
   the new one; an undo is sent only while the parent still holds the link.
   An assoc's `create` and `delete` may build their body (`request`: `{type:
   attach, droplet_id: "{droplet_id}"}`) and `await` the operation they
-  answer, as an action's calls do. The fake keeps the links, answers the
+  answer, as an action's calls do, and may send `{current.field}`, what the
+  parent's read answers (an API that takes the state it is changing). The
+  fake keeps the links, answers the
   parent's read with their IDs where it holds no parent itself (else keeps
   the parent up to date), and tells a link's calls from other kinds'
   actions on the same path by their literal values. An assoc whose undo is
@@ -950,6 +968,7 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 | `overrides.writeOnly` | `{<item path>: [settings.clientSecret]}`: fields, dotted inside objects, that a read masks or leaves out though the spec says it returns them; not compared for drift (Grafana's SSO secrets) |
 | `overrides.idFrom` | `{<item path>: <field>}`: the response field the path's last placeholder takes, when the generator cannot tell (GitLab's `{feature_flag_name}` is `name`, not `id`); the descriptor's `id.from` |
 | `overrides.beforeDelete` | `{<item path>: [{method, path}]}`: calls made, in order, before the delete, on the item's path parameters; a 404 is ignored (GitLab's `POST /projects/{id}/environments/{environment_id}/stop`: an environment must be stopped before it can be deleted); the descriptor's `beforeDelete` |
+| `overrides.then` | `{<item path>: {method, path, request, lookup, numbers}}`: a call that follows the update; the descriptor's `then` |
 | `overrides.actions` | `{<item path>: [{fields, calls: [{method, path, request \| body, when, await}]}]}`: fields the API changes by calls of their own rather than the update (DigitalOcean's droplet resize and rename, `POST .../actions`); the descriptor's `actions` |
 | `overrides.keepSlashes` | `{<item path>: [path]}`: path parameters whose values keep their slashes (`{+path}`: a GitHub file in a directory, `.../contents/docs/README.md`, as go-github sends it) |
 | `overrides.compare` | `{<item path>: {<field>: <rule>}}`: top-level fields the API reads back in another form than it takes. `splitSpace`: a string of space-separated words, read back as an array of them in any order (GitLab's application `scopes`). `enabledObject`: a value read back as `{"enabled": value}` (GitHub's branch protection `enforce_admins`). `subsetByID`: a list of objects read back with every element the API has, compared by `id` (Cloudflare's managed transforms); the descriptor's `compare` |

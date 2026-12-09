@@ -54,7 +54,7 @@ func TestLinkValidate(t *testing.T) {
 		"bad await":   {func(k *Kind) { k.Delete.Await = &Await{ID: "a", Path: "/a", Status: "s", Done: []string{"d"}} }, "await needs"},
 		"await on read": {func(k *Kind) {
 			k.Read.Await = &Await{ID: "a", Path: "/a/{id}", Status: "s", Done: []string{"d"}}
-		}, "await is for an action's call, or an assoc's create or delete"},
+		}, "await is for an action's call"},
 	} {
 		k := base()
 		tc.edit(k)

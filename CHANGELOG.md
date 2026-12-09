@@ -20,6 +20,20 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-09
+
+### Added
+
+- Calls a single write cannot make (HFL-1140): `await` on a CRUD kind's
+  create; `merge` and `then` on a REST update (krmgen: `overrides.then`);
+  `adopt.id`, for a resource another's read names; `{current.*}` on a link
+  kind's create; paths starting `/../`, which replace the base URL's version.
+- krmgen: `overrides.paramFields` names an element kind's params too.
+
+### Fixed
+
+- A `compare` path may end in `[]`: each element of a list of values.
+
 ## [0.27.0] - 2026-12-08
 
 ### Added
