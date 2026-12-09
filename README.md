@@ -455,7 +455,9 @@ Beyond the shape, a descriptor can say:
   `{"url": ..., "enabled": true}`; `nodeIDs`: `["gid://x/1"]` and
   `{"nodes": [{"id": "gid://x/1"}]}`; `subsetByID`: a list of objects read
   back with more elements than written, in any order, each written one the
-  same as the element read with its `id`: Cloudflare's managed transforms);
+  same as the element read with its `id`: Cloudflare's managed transforms;
+  `nameObject`: a name or ID, text or a number, and `{"id": ..., "name":
+  ...}`: Hetzner's `server_type`, `image` and `location`);
   the fake reads them back in that form.
 - `compare` inside objects and lists' elements: a field dotted, `[]` for
   each element of a list, each compared with the element of the same index
@@ -972,7 +974,7 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 | `overrides.then` | `{<item path>: {method, path, request, lookup, numbers}}`: a call that follows the update; the descriptor's `then` |
 | `overrides.actions` | `{<item path>: [{fields, calls: [{method, path, request \| body, when, await}]}]}`: fields the API changes by calls of their own rather than the update (DigitalOcean's droplet resize and rename, `POST .../actions`); the descriptor's `actions` |
 | `overrides.keepSlashes` | `{<item path>: [path]}`: path parameters whose values keep their slashes (`{+path}`: a GitHub file in a directory, `.../contents/docs/README.md`, as go-github sends it) |
-| `overrides.compare` | `{<item path>: {<field>: <rule>}}`: top-level fields the API reads back in another form than it takes. `splitSpace`: a string of space-separated words, read back as an array of them in any order (GitLab's application `scopes`). `enabledObject`: a value read back as `{"enabled": value}` (GitHub's branch protection `enforce_admins`). `subsetByID`: a list of objects read back with every element the API has, compared by `id` (Cloudflare's managed transforms); the descriptor's `compare` |
+| `overrides.compare` | `{<item path>: {<field>: <rule>}}`: top-level fields the API reads back in another form than it takes. `splitSpace`: a string of space-separated words, read back as an array of them in any order (GitLab's application `scopes`). `enabledObject`: a value read back as `{"enabled": value}` (GitHub's branch protection `enforce_admins`). `subsetByID`: a list of objects read back with every element the API has, compared by `id` (Cloudflare's managed transforms). `nameObject`: a name or ID read back as the object it names (Hetzner's `server_type`); the descriptor's `compare` |
 | `overrides.bodyArray` | `[<item path>, ...]`: request body is a JSON array of one item (`[body]`), or such an array inside a request envelope (PagerDuty's `{"subscribers": [...]}`: the one `overrides.envelope` names, or the body's only field); CRD takes the item's fields (`bodyArray: true`, Atlas's `AccessListApiKey`) |
 | `overrides.bodyField` | `{<item path>: <field>}`: request and unwrapped response are a bare JSON array, placed in `spec.<field>` (`bodyField: <field>`, Cloudflare's `CloudConnectorRules`) |
 | `overrides.multipart` | `[<item path>, ...]`: request body is `multipart/form-data`; binary upload fields become `{name, content, contentBase64, contentType}` objects (`multipart: {files: [...]}`). An entry `{path, files: [file], calls: [create]}` also makes upload fields of string fields the spec does not type as binary (Cloudflare's caption `file`), and makes only those calls multipart (Grafana k6's load test, updated with JSON; the descriptor's `multipart.calls`) |

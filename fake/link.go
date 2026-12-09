@@ -20,12 +20,14 @@ import (
 // (descriptor.Link): their create and undo, told apart from each other and
 // from other kinds' action calls on the same path by the literal values in
 // their bodies ({"type": "attach"} beside a volume's {"type": "resize"}),
-// and their read.
+// and their read. The undo is tried first: where it is the create's own call
+// but for a literal (Hetzner's change_dns_ptr with dns_ptr null), only the
+// literal tells them apart.
 func (s *Server) addLinkRoutes(k *descriptor.Kind) {
 	for _, r := range []struct {
 		op   *descriptor.Op
 		role role
-	}{{k.Create, assocAdd}, {k.Delete, assocDel}, {&k.Read, assocList}} {
+	}{{k.Delete, assocDel}, {k.Create, assocAdd}, {&k.Read, assocList}} {
 		s.links = append(s.links, route{method: r.op.Method, path: r.op.Path, re: compile(r.op.Path), kind: k, role: r.role, query: r.op.Query, op: r.op})
 		if aw := r.op.Await; aw != nil {
 			s.addAwaitRead(k, r.op)
@@ -63,13 +65,13 @@ func (s *Server) serveLink(w http.ResponseWriter, req *http.Request, path string
 			if _, held := s.store[parent]; held {
 				return false
 			}
-			ids := s.linkedIDs(k, parent)
-			if len(ids) == 0 {
-				return false
+			// Every link kind read here answers together: a load balancer's
+			// services, targets and networks are each their own kind.
+			obj := map[string]any{}
+			if !s.setLinks(obj, k.Read.Path, parent) {
+				continue
 			}
 			s.Calls[CallKey(req.Method, rt.re.String(), rt.query)]++
-			obj := map[string]any{}
-			setSlash(obj, k.Link.At, linkValue(k.Link, ids))
 			writeJSON(w, http.StatusOK, descriptor.Wrap(k.Envelope, obj))
 			return true
 		}
@@ -99,13 +101,42 @@ func (s *Server) serveLink(w http.ResponseWriter, req *http.Request, path string
 		}
 		if obj, held := s.store[parent]; held {
 			obj = clone(obj)
-			setSlash(obj, k.Link.At, linkValue(k.Link, s.linkedIDs(k, parent)))
+			setSlash(obj, k.Link.At, linkValue(k.Link, nil))
+			s.setLinks(obj, k.Read.Path, parent)
 			s.store[parent] = obj
 		}
 		s.answerOp(w, rt.op)
 		return true
 	}
 	return false
+}
+
+// setLinks sets, in obj, what the parent at path holds for every link kind
+// read at readPath: where several kinds share a list (a load balancer's
+// server, label and IP targets), each one's elements. It reports whether any
+// of them has a link there.
+func (s *Server) setLinks(obj map[string]any, readPath, parent string) bool {
+	found := false
+	lists := map[string][]any{}
+	for i := range s.links {
+		rt := &s.links[i]
+		l := rt.kind.Link
+		if rt.role != assocList || rt.kind.Read.Path != readPath {
+			continue
+		}
+		ids := s.linkedIDs(rt.kind, parent)
+		if len(ids) == 0 {
+			continue
+		}
+		found = true
+		if l.One {
+			setSlash(obj, l.At, linkValue(l, ids))
+			continue
+		}
+		lists[l.At] = append(lists[l.At], linkValue(l, ids).([]any)...)
+		setSlash(obj, l.At, lists[l.At])
+	}
+	return found
 }
 
 // unlink removes the links of kind k on parent that hold every value body
@@ -179,6 +210,11 @@ func linkValue(l *descriptor.Link, ids []any) any {
 // answerOp answers a call that made or undid a link: the operation it
 // starts, in progress, where it awaits one (read as done), else a status.
 func (s *Server) answerOp(w http.ResponseWriter, op *descriptor.Op) {
+	s.answerOpWith(w, op, nil)
+}
+
+// answerOpWith is answerOp with beside's fields in the same answer.
+func (s *Server) answerOpWith(w http.ResponseWriter, op *descriptor.Op, beside map[string]any) {
 	aw := op.Await
 	if aw == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
@@ -193,5 +229,10 @@ func (s *Server) answerOp(w http.ResponseWriter, op *descriptor.Op) {
 	out := map[string]any{}
 	setSlash(out, aw.ID, n)
 	setSlash(out, aw.Status, "in-progress")
+	for f, v := range beside {
+		if _, taken := out[f]; !taken {
+			out[f] = v
+		}
+	}
 	writeJSON(w, http.StatusCreated, out)
 }

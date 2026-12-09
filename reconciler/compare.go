@@ -384,6 +384,13 @@ func sameUnder(rule string, d, o any) bool {
 			return false
 		}
 		return IDString(om["slug"]) == ds || IDString(om["id"]) == ds
+	case descriptor.CompareNameObject:
+		om, ok := o.(map[string]any)
+		ds := IDString(d)
+		if !ok || ds == "" {
+			return false
+		}
+		return IDString(om["name"]) == ds || IDString(om["id"]) == ds
 	case descriptor.CompareEndsWith:
 		ds, ok := d.(string)
 		os, ok2 := o.(string)

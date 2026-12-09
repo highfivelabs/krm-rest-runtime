@@ -28,6 +28,16 @@ in the pull requests (#1 to #34).
   `vendor.yaml` pins by `sha256`, for one served from a vendor's own host,
   and refuses it when its checksum differs. A vendor repository's
   `fetch-specs.sh` can call it in place of its own `curl` and `sha256sum`.
+- `compare: nameObject` (HFL-860): a name or ID, text or a number, read back
+  as the object it names (`{"id": 104, "name": "cx22"}`).
+
+### Fixed
+
+- The fake, for APIs that make links by actions (HFL-860): several link
+  kinds read on one parent answer together; a call is told apart by the
+  literals inside its lists and by a literal `null`; and a create that
+  awaits an operation answers the object beside it where the kind takes its
+  ID from the create (`{"image": ..., "action": ...}`).
 
 ### Changed
 
