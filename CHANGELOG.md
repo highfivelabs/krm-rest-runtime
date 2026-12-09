@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-09
+
 ### Added
 
 - Calls a single write cannot make (HFL-1140): `await` on a CRUD kind's
