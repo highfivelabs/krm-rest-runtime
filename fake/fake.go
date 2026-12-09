@@ -1858,6 +1858,11 @@ func (s *Server) adoptList(w http.ResponseWriter, rt *route, path string) {
 	if rt.kind.Adopt.Find != nil {
 		at = rt.kind.Adopt.Find.List
 	}
+	if rt.kind.Adopt.ID != "" && len(out) > 0 {
+		// One object that names the resource, not a list of them.
+		writeJSON(w, http.StatusOK, descriptor.Wrap(at, out[0]))
+		return
+	}
 	s.replyList(w, at, out)
 }
 

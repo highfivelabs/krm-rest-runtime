@@ -948,6 +948,9 @@ func (r *Reconciler) then(ctx context.Context, api *rest.Client, t *descriptor.T
 		for f, tmpl := range l.Match {
 			v, ok := descriptor.FillRequest(tmpl, vals)
 			if !ok {
+				if strings.HasPrefix(tmpl, "{answer.") {
+					return nil // the update answered nothing new to follow up on
+				}
 				return fmt.Errorf("lookup: %s is not answered", tmpl)
 			}
 			want[f] = descriptor.Text(v)

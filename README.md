@@ -417,7 +417,8 @@ Beyond the shape, a descriptor can say:
   as a new version until another call makes it the one read (a Portkey
   prompt). `request` may use `{answer.field}`, from the update's answer, and
   `{found.field}`, from the element `lookup` finds; `numbers` are fields of
-  the request sent as numbers. A kind that is generated takes it from
+  the request sent as numbers. Where the update answers no field the lookup
+  matches, there is nothing to follow up and the call is not made. A kind that is generated takes it from
   `overrides.then`.
 - A `path` starting `/../` replaces the base URL's trailing version
   (`/../v2/admin/...` against `https://host/v1`).
