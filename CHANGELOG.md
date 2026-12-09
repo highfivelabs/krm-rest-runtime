@@ -20,6 +20,22 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-09
+
+### Added
+
+- `gen/specpin.py <vendor.yaml>` (HFL-860): downloads each spec that
+  `vendor.yaml` pins by `sha256`, for one served from a vendor's own host,
+  and refuses it when its checksum differs. A vendor repository's
+  `fetch-specs.sh` can call it in place of its own `curl` and `sha256sum`.
+
+### Changed
+
+- krmgen refuses a spec that is not the pinned one: a `sha256` spec whose
+  file has another checksum, or a `url` with neither a 40-character commit
+  nor a `sha256`. Nothing to do unless a repository has such a url: set
+  `sha256` to the file's checksum.
+
 ## [0.28.0] - 2026-12-09
 
 ### Added

@@ -50,6 +50,7 @@ step "fuzz (${FUZZTIME:-10s} a target)" hack/fuzz.sh
 step "python3 gen/examples_test.py" python3 gen/examples_test.py
 step "python3 gen/coverage_test.py" python3 gen/coverage_test.py
 step "python3 gen/required_rules_test.py" python3 gen/required_rules_test.py
+step "python3 gen/specpin_test.py" python3 gen/specpin_test.py
 
 if $report; then
   sha=$(git rev-parse HEAD)
