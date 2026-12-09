@@ -53,4 +53,10 @@ The essentials, in case you can't read it:
   requests or files.
 - The Spectacle method doesn't apply here. The kinds are generated and held
   in place by this repository's own checks.
+- Repos record decisions, never quotes (HFL-1137). In specs, asks files,
+  decision and changelog entries, sprint notes, docs, commit messages and
+  pull request bodies, state what was decided as a plain, assertive
+  sentence; "decided by Brandon, 2026-12-09" is fine, a person's own words
+  are not. State the settled meaning and lose no information. Linear and
+  Notion meeting notes are exempt; a test persona in a `.feature` is fine.
 <!-- HFL-WORKSPACE: END -->
