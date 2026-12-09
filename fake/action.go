@@ -114,6 +114,14 @@ func (s *Server) serveAction(w http.ResponseWriter, req *http.Request, path stri
 		}
 	}
 	if rt == nil {
+		// A create made by an action (a snapshot): the collection's.
+		for _, c := range s.routes {
+			if c.role == collection && c.method == req.Method && c.re.MatchString(path) {
+				data, _ := json.Marshal(raw)
+				req.Body = io.NopCloser(bytes.NewReader(data))
+				return false
+			}
+		}
 		http.Error(w, `{"message":"no action takes this body"}`, http.StatusUnprocessableEntity)
 		return true
 	}
@@ -181,6 +189,10 @@ func literalsMatch(tmpl, sent any) bool {
 				continue
 			}
 			if str, ok := v.(string); ok && !descriptor.IsTemplate(str) && descriptor.Text(m[f]) != str {
+				return false
+			}
+			// {"assigned": false} undoes what {"assigned": true} makes.
+			if b, ok := v.(bool); ok && m[f] != b {
 				return false
 			}
 		}

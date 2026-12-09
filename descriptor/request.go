@@ -27,7 +27,8 @@ func (k *Kind) validateRequest(op *Op) error {
 		return fmt.Errorf("%s: request is the whole body: not with body, sendBody, bodyArray, bareBody, carry or multipart", where)
 	}
 	for _, n := range RequestFields(op.Request) {
-		if strings.HasPrefix(n, "current.") && op == k.Create {
+		// A link's create has a current resource: its parent.
+		if strings.HasPrefix(n, "current.") && op == k.Create && k.Link == nil {
 			return fmt.Errorf("%s: request: a create has no current resource ({%s})", where, n)
 		}
 	}

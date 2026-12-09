@@ -177,6 +177,21 @@ func (c *Client) DoPaged(ctx context.Context, method, path string, body any, hea
 	return out, c.nextPage(h.Get("Link")), nil
 }
 
+// versionRE is a base URL's last segment where it names an API version.
+var versionRE = regexp.MustCompile(`/v[0-9]+/?$`)
+
+// url is path under the base URL. A path that starts with "/../" is beside
+// the base URL's version instead of under it (Portkey's one /v2 path, with
+// a base URL ending /v1); a base URL with no version segment is kept whole.
+// Only a descriptor's own path can start so: Expand refuses a value that is
+// "..", and escapes a "/" in one.
+func (c *Client) url(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/.."); ok && strings.HasPrefix(rest, "/") {
+		return versionRE.ReplaceAllString(c.BaseURL, "") + rest
+	}
+	return c.BaseURL + path
+}
+
 var linkRE = regexp.MustCompile(`<([^>]+)>\s*;[^,]*\brel="?next"?`)
 
 func (c *Client) nextPage(link string) string {
@@ -191,7 +206,7 @@ func (c *Client) nextPage(link string) string {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, headers map[string]string) (any, http.Header, error) {
-	return c.doURL(ctx, method, c.BaseURL+path, path, body, headers)
+	return c.doURL(ctx, method, c.url(path), path, body, headers)
 }
 
 // DoRaw is DoWith for an answer that is not JSON: its bytes as they are
@@ -201,7 +216,7 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, headers map[str
 	for k, v := range headers {
 		h[k] = v
 	}
-	data, _, err := c.send(ctx, method, c.BaseURL+path, path, nil, h)
+	data, _, err := c.send(ctx, method, c.url(path), path, nil, h)
 	return data, err
 }
 

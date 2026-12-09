@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -425,6 +427,11 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		if err != nil {
 			return nil, "", fmt.Errorf("create: %w", err)
 		}
+		// A create that answers an operation (a snapshot made by an action)
+		// is done when the operation is: only then is it looked for.
+		if err := r.await(ctx, api, k.Create, resp); err != nil {
+			return nil, "", fmt.Errorf("create: %w", err)
+		}
 		resp = Answer(k, k.Create, resp)
 		obs := r.unwrap(resp)
 		if k.ID.IsTemplate() {
@@ -679,13 +686,20 @@ func (r *Reconciler) listed(ctx context.Context, api *rest.Client, a *descriptor
 		if err != nil {
 			return "", path, err
 		}
+		from := k.ID.From
 		list, _ := descriptor.Dig(resp, at).([]any)
+		if a.ID != "" {
+			from = strings.ReplaceAll(a.ID, ".", "/")
+			if one, ok := descriptor.Dig(resp, at).(map[string]any); ok {
+				list = []any{one}
+			}
+		}
 		for _, e := range list {
 			m, _ := e.(map[string]any)
 			if m != nil && match(m, vals) {
-				id := descriptor.Dig(m, k.ID.From)
+				id := descriptor.Dig(m, from)
 				if id == nil || IDString(id) == "" {
-					return "", path, fmt.Errorf("the match has no %q", k.ID.From)
+					return "", path, fmt.Errorf("the match has no %q", from)
 				}
 				return IDString(id), path, nil
 			}
@@ -845,6 +859,11 @@ func (r *Reconciler) write(ctx context.Context, api *rest.Client, op *descriptor
 		ids, _ := body[o.Field].([]any)
 		body = descriptor.MergeAt(body, o.Field, o.Wanted(ids, cur))
 	}
+	if op.Merge {
+		if body, err = r.merged(ctx, api, params, body); err != nil {
+			return nil, "", fmt.Errorf("read before %s: %w", strings.TrimSuffix(action, "d"), err)
+		}
+	}
 	var resp any
 	if op.GraphQL != nil {
 		resp, err = GraphQLCall(ctx, api, op, params, body)
@@ -869,6 +888,13 @@ func (r *Reconciler) write(ctx context.Context, api *rest.Client, op *descriptor
 	// write of what is read as raw bytes answers a status (Workers KV's
 	// {"success": true}): read the object instead. So does a mixed kind's
 	// GraphQL write whose read is REST.
+	if t := op.Then; t != nil {
+		answer := r.unwrap(Answer(r.Kind, op, resp))
+		if err := r.then(ctx, api, t, params, body, answer); err != nil {
+			return nil, "", fmt.Errorf("after the update: %w", err)
+		}
+		resp = nil // the update's answer is from before it: read the object
+	}
 	if obs := r.unwrap(Answer(r.Kind, op, resp)); len(obs) > 0 && r.Kind.Order == nil && r.Kind.Read.Raw == "" && (op.GraphQL == nil || r.Kind.Read.GraphQL != nil) {
 		return obs, action, nil
 	}
@@ -880,6 +906,103 @@ func (r *Reconciler) write(ctx context.Context, api *rest.Client, op *descriptor
 		return nil, "", fmt.Errorf("read after %s: %w", action, err)
 	}
 	return r.unwrap(resp), action, nil
+}
+
+// merged is the object as a read answers it, with body's fields in place
+// (Op.Merge).
+func (r *Reconciler) merged(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) (map[string]any, error) {
+	k := r.Kind
+	path, err := rest.Expand(k.Read.Path, params)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := api.DoWith(ctx, k.Read.Method, rest.WithQuery(path, k.Read.QueryOf(params)), nil, k.Read.HeadersOf(params))
+	if err != nil {
+		return nil, err
+	}
+	cur := r.unwrap(resp)
+	if cur == nil { // an empty object is one with nothing set yet
+		return nil, fmt.Errorf("the read answered no object: writing the spec's fields alone would clear the rest")
+	}
+	out := make(map[string]any, len(cur)+len(body))
+	for f, v := range cur {
+		out[f] = v
+	}
+	for f, v := range body {
+		out[f] = v
+	}
+	return out, nil
+}
+
+// then makes the call that follows an update (Op.Then).
+func (r *Reconciler) then(ctx context.Context, api *rest.Client, t *descriptor.Then, params map[string]string, body, answer map[string]any) error {
+	vals := templateVals(params, nil)
+	for f, v := range body {
+		if _, ok := vals[f]; !ok {
+			vals[f] = v
+		}
+	}
+	vals["answer"] = answer
+	if l := t.Lookup; l != nil {
+		want := map[string]string{}
+		for f, tmpl := range l.Match {
+			v, ok := descriptor.FillRequest(tmpl, vals)
+			if !ok {
+				return fmt.Errorf("lookup: %s is not answered", tmpl)
+			}
+			want[f] = descriptor.Text(v)
+		}
+		path, err := rest.Expand(l.Path, params)
+		if err != nil {
+			return err
+		}
+		at := ""
+		if l.Find != nil {
+			at = l.Find.List
+		}
+		var found map[string]any
+		url := rest.WithQuery(path, l.QueryOf(params))
+		for page := 0; url != "" && page < MaxPages && found == nil; page++ {
+			resp, next, err := api.DoPaged(ctx, l.Method, url, nil, l.Headers)
+			if err != nil {
+				return fmt.Errorf("lookup: %w", err)
+			}
+			list, _ := descriptor.Dig(resp, at).([]any)
+			for _, e := range list {
+				if m, ok := e.(map[string]any); ok && (&descriptor.Adopt{Match: want}).Matches(m, nil) {
+					found = m
+					break
+				}
+			}
+			url = next
+		}
+		if found == nil {
+			return fmt.Errorf("lookup: nothing at %s has %s", path, matchText(want))
+		}
+		vals["found"] = found
+	}
+	var send any
+	if t.Request != nil {
+		out, _ := descriptor.FillRequest(t.Request, vals)
+		m, _ := out.(map[string]any)
+		if len(m) != len(t.Request) {
+			return fmt.Errorf("%s %s: a value its body needs is not answered", t.Method, t.Path)
+		}
+		for _, f := range t.Numbers {
+			n, err := strconv.ParseFloat(descriptor.Text(m[f]), 64)
+			if err != nil {
+				return fmt.Errorf("%s %s: %s is not a number: %w", t.Method, t.Path, f, err)
+			}
+			m[f] = n
+		}
+		send = m
+	}
+	path, err := rest.Expand(t.Path, params)
+	if err != nil {
+		return err
+	}
+	_, err = api.DoWith(ctx, t.Method, path, send, nil)
+	return err
 }
 
 // WholeBody is a whole write's body (Op.Whole): raw, the resource as a read
@@ -1795,7 +1918,11 @@ func (r *Reconciler) link(ctx context.Context, api *rest.Client, params map[stri
 	}
 	send := body
 	if k.Create.Request != nil {
-		send = RequestBody(k.Create, body, params, nil)
+		cur, err := r.parentNow(ctx, api, k.Create, params)
+		if err != nil {
+			return fmt.Errorf("create: %w", err)
+		}
+		send = RequestBody(k.Create, body, params, cur)
 	}
 	resp, err := api.DoWith(ctx, k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, send), k.Create.HeadersOf(params))
 	if err != nil {
@@ -1805,6 +1932,28 @@ func (r *Reconciler) link(ctx context.Context, api *rest.Client, params map[stri
 		return fmt.Errorf("create: %w", err)
 	}
 	return nil
+}
+
+// parentNow is a link's parent as the API has it now, where op's request
+// sends some of it ({current.*}: OpenRouter's expected_assignment); nil
+// otherwise, and where there is none.
+func (r *Reconciler) parentNow(ctx context.Context, api *rest.Client, op *descriptor.Op, params map[string]string) (map[string]any, error) {
+	k := r.Kind
+	if k.Link == nil || !slices.ContainsFunc(descriptor.RequestFields(op.Request), func(n string) bool { return strings.HasPrefix(n, "current.") }) {
+		return nil, nil
+	}
+	path, err := rest.Expand(k.Read.Path, params)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := api.DoWith(ctx, k.Read.Method, rest.WithQuery(path, k.Read.QueryOf(params)), nil, k.Read.HeadersOf(params))
+	if errors.Is(err, rest.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read: %w", err)
+	}
+	return r.unwrap(resp), nil
 }
 
 // syncLink is syncAssoc for a link read back on its parent (Kind.Link):
@@ -1876,7 +2025,11 @@ func (r *Reconciler) undo(ctx context.Context, api *rest.Client, params map[stri
 	var send map[string]any
 	switch {
 	case op.Request != nil:
-		send = RequestBody(op, body, params, nil) // {"type": "detach", "droplet_id": ...}
+		cur, err := r.parentNow(ctx, api, op, params)
+		if err != nil {
+			return err
+		}
+		send = RequestBody(op, body, params, cur) // {"type": "detach", "droplet_id": ...}
 	case op.SendBody:
 		send = body
 	}

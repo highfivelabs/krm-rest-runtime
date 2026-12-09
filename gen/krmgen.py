@@ -1054,7 +1054,7 @@ def element_resources(specs, elements, gaps, post_update_paths, post_updates):
     return out
 
 
-def element_kind(cfg, r, sp, kind, group, mk, envelope):
+def element_kind(cfg, r, sp, kind, group, mk, envelope, named=None):
     """The descriptor, spec schema and sample of an Element kind
     (overrides.elements): its fields are the element's (a bare value's
     field, or the list's item schema), the path's parameters beside them."""
@@ -1106,7 +1106,9 @@ def element_kind(cfg, r, sp, kind, group, mk, envelope):
         # PUT /api/v1/apps/{appId} replaces the app).
         el["whole"] = True
     ph = re.findall(r"\{([^}]+)\}", item)
-    params = [{"name": p, "field": param_field(item, p)} for p in ph]
+    # overrides.paramFields: where the name the generator gives a placeholder
+    # is the element's own field (an integration's {slug}, a model's slug).
+    params = [{"name": p, "field": (named or {}).get(p) or param_field(item, p)} for p in ph]
     write = mk(r["update"][0], item, r["update"][1])
     desc = {"kind": kind, "group": group, "version": "v1alpha1", "plural": plural(kind), "shape": "upsert",
             "read": mk("GET", item, r["read"]), "update": write, "delete": copy.deepcopy(write), "element": el}
@@ -1153,7 +1155,8 @@ def element_build(cfg, r, sp, kind, group, env_cfg, ov, kinds, crds, live, spec_
     else:
         resp = sp.flatten(sp.response_schema(r["read"]) or {})
         envelope = next((e for e in env_cfg.get("response", []) if e in sp.props(resp)), "") or env_cfg.get("always") or ""
-    desc, fields, required, param_fields = element_kind(cfg, r, sp, kind, group, mk, envelope)
+    named = (ov.get("paramFields") or {}).get(item)
+    desc, fields, required, param_fields = element_kind(cfg, r, sp, kind, group, mk, envelope, named)
     desc["readiness"] = "live" if (live.get(f"{kind}.{group}") or {}).get("result") == "pass" else "fake"
     kinds.append(desc)
     schema_props = dict(fields)
@@ -1279,6 +1282,7 @@ def build(cfg, base):
     omit_unchanged_used = set()
     before_delete_used = set()
     actions_used = set()
+    then_used = set()
     create_only_used = set()
     compare_used = set()
     settle, settle_used = ov.get("settle") or {}, set()
@@ -1350,6 +1354,8 @@ def build(cfg, base):
         used[key] = True
         if r.get("element"):
             element_build(cfg, r, sp, kind, group, env_cfg, ov, kinds, crds, live, spec_query)
+            if r["item"] in param_fields_ov:
+                param_fields_used.add(r["item"])
             continue
         item = r["item"]
         ph = re.findall(r"\{([^}]+)\}", item)
@@ -1706,6 +1712,11 @@ def build(cfg, base):
                 acts.append({"fields": list(a["fields"]), "calls": calls})
             desc["actions"] = acts
             actions_used.add(item)
+        if item in (ov.get("then") or {}) and "update" in desc:
+            # A call that follows the update (Portkey makes a prompt's new
+            # version its default): descriptor Then.
+            desc["update"]["then"] = graphqlgen.then_call(ov["then"][item], f"overrides.then: {item}")
+            then_used.add(item)
         if kind in replace_kinds:
             desc["replace"] = replace_op(replace_cfg, replace_kinds[kind] or {}, kind, r, upd, mk, create_op, sp)
         ci = (r.get("find") or {}).get("caseInsensitive") or cfg.get("caseInsensitive")
@@ -2149,6 +2160,7 @@ def build(cfg, base):
                                ("headers", headers_ov, headers_used), ("paramFields", param_fields_ov, param_fields_used),
                                ("outerBody", outer_body, outer_body_used), ("updateID", update_id_ov, update_id_used),
                                ("updates", ov.get("updates") or {}, updates_used), ("writable", writable_ov, writable_used),
+                               ("then", ov.get("then") or {}, then_used),
                                ("keyedBy", ov.get("keyedBy") or {}, {(k.get("read") or {}).get("path") for k in kinds})):
         unused = sorted(set(table) - used_)
         if unused:

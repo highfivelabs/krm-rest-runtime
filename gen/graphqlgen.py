@@ -173,10 +173,30 @@ def template_names(t):
     return []
 
 
-REST_KEYS = {"method", "path", "find", "query", "headers", "body", "ok", "bareBody", "envelope", "bodyArray", "absent", "carry", "outer", "sendBody", "request", "whole", "goneIf", "await"}
+REST_KEYS = {"method", "path", "find", "query", "headers", "body", "ok", "bareBody", "envelope", "bodyArray", "absent", "carry", "outer", "sendBody", "request", "whole", "merge", "then", "goneIf", "await"}
 
 
-def rest_operation(fn, name, src, params, fields, id_param, placeholders):
+def then_call(src, where):
+    """A descriptor Then from {method, path, request, lookup, numbers};
+    lookup is {path, query, list, match}."""
+    t = dict(src)
+    if set(t) - {"method", "path", "request", "lookup", "numbers"} or not t.get("method") or not str(t.get("path") or "").startswith("/"):
+        sys.exit(f"{where}: then takes method, path, request, lookup and numbers")
+    if t.get("lookup"):
+        lk = dict(t["lookup"])
+        if not str(lk.get("path") or "").startswith("/") or not lk.get("match"):
+            sys.exit(f"{where}: then.lookup needs path and match")
+        found = {"method": "GET", "path": lk["path"]}
+        if lk.get("query"):
+            found["query"] = {k: str(v) for k, v in lk["query"].items()}
+        if lk.get("list"):
+            found["find"] = {"list": str(lk["list"]).replace(".", "/")}
+        found["match"] = {k: str(v) for k, v in lk["match"].items()}
+        t["lookup"] = found
+    return t
+
+
+def rest_operation(fn, name, src, params, fields, id_param, placeholders, linked=False):
     """A REST call from a file's create/read/update/delete."""
     where = f"{fn}: {name}"
     bad = sorted(set(src) - REST_KEYS)
@@ -233,6 +253,16 @@ def rest_operation(fn, name, src, params, fields, id_param, placeholders):
         if name != "update":
             sys.exit(f"{where}: whole is for an update")
         out["whole"] = True
+    if src.get("merge"):
+        # The write replaces the object: send it as read, the spec in place.
+        if name != "update":
+            sys.exit(f"{where}: merge is for an update")
+        out["merge"] = True
+    if src.get("then"):
+        # A call that follows the update (descriptor Then).
+        if name != "update":
+            sys.exit(f"{where}: then is an update's")
+        out["then"] = then_call(src["then"], where)
     if src.get("outer"):
         if name == "read":
             sys.exit(f"{where}: a read sends no body")
@@ -252,7 +282,7 @@ def rest_operation(fn, name, src, params, fields, id_param, placeholders):
         for n in template_names(src["request"]):
             top = n.split(".")[0]
             if n.startswith("current."):
-                if name == "create":
+                if name == "create" and not linked:
                     sys.exit(f"{where}: request: a create has no current resource ({{{n}}})")
             elif top not in fields and n not in params and n not in placeholders and n != id_param:
                 sys.exit(f"{where}: request: {{{n}}} is neither a param, a field nor the ID")
@@ -422,7 +452,9 @@ def build_kinds(cfg, base, gaps, ctx):
         desc = {"kind": kind, "group": group, "version": "v1alpha1", "plural": ctx["plural"](kind), "shape": shape}
         if src.get("unread") and (shape != "settings" or "read" in src or "update" not in src or any(n in src for n in ("create", "delete", "state"))):
             sys.exit(f"{fn}: unread (why it is never read) is for a settings kind with an update and no read")
-        need = {"crud": ("create", "read", "delete") if not src.get("forget") else ("create", "read"), "upsert": ("read", "delete"),
+        if src.get("adopt") and (shape != "crud" or "create" in src or "delete" in src or not src.get("forget")):
+            sys.exit(f"{fn}: adopt (a resource found, not made) is for a crud kind with an update, a forget, and no create or delete")
+        need = {"crud": ("read", "update") if src.get("adopt") else ("create", "read", "delete") if not src.get("forget") else ("create", "read"), "upsert": ("read", "delete"),
                 "settings": ("update",) if src.get("unread") else ("read", "update") if not src.get("state") else ("read",),
                 "set": ("create", "read", "delete"), "assoc": ("create", "read", "delete")}[shape]
         rest_ops, gql_ops = [], []
@@ -481,7 +513,7 @@ def build_kinds(cfg, base, gaps, ctx):
                 continue
             if "method" in src[name]:  # a REST call (a GraphQL op has a query document, no method)
                 allowed = set(holder.values()) | (element if name != "read" else set())
-                desc[name] = rest_operation(fn, name, src[name], params, fields, id_param, allowed)
+                desc[name] = rest_operation(fn, name, src[name], params, fields, id_param, allowed, bool(src.get("link")))
                 rest_ops.append(name)
                 continue
             if not endpoint:
@@ -508,7 +540,9 @@ def build_kinds(cfg, base, gaps, ctx):
             known = {"at", "key", "one", "field"}
             if shape != "assoc" or set(ln) - known or not ln.get("at") or not ln.get("field"):
                 sys.exit(f"{fn}: link is an assoc kind's, with at and field (and key, one)")
-            if str(ln["field"]).split(".")[0] not in fields:
+            # A field, or a param sent in the body too: a link named by its
+            # path alone (an agent's knowledge base).
+            if str(ln["field"]).split(".")[0] not in fields and not (params.get(ln["field"]) or {}).get("inBody"):
                 sys.exit(f"{fn}: link.field {ln['field']} is not a field")
             desc["link"] = {k_: (str(v).replace(".", "/") if k_ in ("at", "key") else v) for k_, v in ln.items()}
         if params:
@@ -548,6 +582,21 @@ def build_kinds(cfg, base, gaps, ctx):
                     desc["id"]["find"] = fd
             else:
                 desc["id"] = {"param": id_param, "from": str(idsrc).replace(".", "/")}
+        if src.get("adopt"):
+            # The resource is there already (descriptor Kind.Adopt): the
+            # list, or the one object, that names it.
+            a = src["adopt"]
+            if not str(a.get("path") or "").startswith("/") or not (a.get("match") or a.get("id")):
+                sys.exit(f"{fn}: adopt needs path, and match or id")
+            for n in re.findall(r"\{\+?([^}]+)\}", a["path"]):
+                if n not in holder.values():
+                    sys.exit(f"{fn}: adopt: {{{n}}} in {a['path']} is not a param")
+            ad = {"method": "GET", "path": a["path"], "match": {k: str(v) for k, v in (a.get("match") or {}).items()}}
+            if a.get("list"):
+                ad["find"] = {"list": str(a["list"]).replace(".", "/")}
+            if a.get("id"):
+                ad["id"] = str(a["id"])
+            desc["adopt"] = ad
         for key in ("envelope", "bodyEnvelope"):
             if src.get(key):
                 if gql_ops:

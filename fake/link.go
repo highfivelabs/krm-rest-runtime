@@ -83,6 +83,7 @@ func (s *Server) serveLink(w http.ResponseWriter, req *http.Request, path string
 		} else if m, ok := descriptor.Dig(raw, k.BodyEnvelope).(map[string]any); ok {
 			body = m
 		}
+		delete(body, "current") // what the call says it found, not part of the link
 		for _, p := range k.Params {
 			if !p.InBody {
 				delete(body, p.Field)

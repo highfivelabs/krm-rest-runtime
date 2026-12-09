@@ -7,6 +7,7 @@
 package fake
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,8 @@ const (
 	stateBefore // a call made before a state's call (State.Before): answered, nothing kept
 	setBatch    // a set kind's batch list's add or clear (Set.Batch)
 	unreadWrite // the write of a kind that is never read (Kind.Unread)
+	thenList    // the list an update's follow-up call looks in (Op.Then.Lookup)
+	thenCall    // the call that follows an update (Op.Then)
 )
 
 type route struct {
@@ -181,6 +184,9 @@ func New(f *descriptor.File) *Server {
 			continue
 		case k.Shape == descriptor.CRUD:
 			add(k.Create, collection)
+			if k.Create != nil && k.Create.Await != nil {
+				s.addAwaitRead(k, k.Create)
+			}
 		case k.Shape == descriptor.Upsert && k.Create != nil:
 			add(k.Create, item)
 		}
@@ -199,6 +205,13 @@ func New(f *descriptor.File) *Server {
 			add(&k.ID.Find.Op, madeList)
 		}
 		add(k.Update, item)
+		if k.Update != nil && k.Update.Then != nil {
+			t := k.Update.Then
+			add(&descriptor.Op{Method: t.Method, Path: t.Path}, thenCall)
+			if t.Lookup != nil {
+				add(&t.Lookup.Op, thenList)
+			}
+		}
 		if k.Element == nil { // an Element kind's delete is its write
 			add(k.Delete, item)
 		}
@@ -238,6 +251,9 @@ func sameCreate(a, b *descriptor.Kind) bool {
 func catchAll(re *regexp.Regexp) bool { return re.String() == "^/(.+)$" }
 
 func compile(tmpl string) *regexp.Regexp {
+	if strings.HasPrefix(tmpl, "/../") {
+		tmpl = tmpl[len("/.."):] // beside the base URL's version: the fake has none
+	}
 	phs := regexp.MustCompile(`\{[^}]+\}`).FindAllString(tmpl, -1)
 	parts := regexp.MustCompile(`\{[^}]+\}`).Split(tmpl, -1)
 	var b strings.Builder
@@ -260,6 +276,9 @@ func compile(tmpl string) *regexp.Regexp {
 func (s *Server) Get(path string) (map[string]any, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.HasPrefix(path, "/../") {
+		path = path[len("/.."):] // beside the base URL's version, as compile has it
+	}
 	v, ok := s.store[path]
 	return v, ok
 }
@@ -341,11 +360,38 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		// a user, where a user's identity and avatar are written too).
 		also = append(also, alt...)
 	}
+	if rt != nil && rt.role == item && rt.op == rt.kind.Update && rt.kind.Read.Find == nil {
+		// Updated on a path under the item's (a custom model's /metadata):
+		// the item is what is written.
+		if under, ok := strings.CutPrefix(rt.path, rt.kind.ItemPath()+"/"); ok {
+			segs := strings.Split(path, "/")
+			path = strings.Join(segs[:len(segs)-strings.Count(under, "/")-1], "/")
+		}
+	}
 	shared := len(also) > 0
 	listed := map[*descriptor.Kind]bool{} // kinds whose finds read this list (Cloudflare's DLP entries)
 	var marks []*descriptor.Kind          // kinds whose absent marker this read answers (marksShared)
 	if shared {
 		cands := append([]*route{rt}, also...)
+		if envelopes := settingsEnvelopes(cands); len(envelopes) > 1 {
+			// Settings kinds that each hold their own object of one resource
+			// (Portkey's workspace defaults and security_settings): a write
+			// is the kind's whose object it sends, and before anything is
+			// written the read answers each of them, empty.
+			if req.Method == http.MethodGet {
+				if _, stored := s.store[path]; !stored {
+					out := map[string]any{}
+					for env := range envelopes {
+						setPath(out, env, map[string]any{})
+					}
+					s.Calls[CallKey(req.Method, rt.re.String(), rt.query)]++
+					writeJSON(w, http.StatusOK, out)
+					return
+				}
+			} else {
+				cands = sendingOwn(cands, req)
+			}
+		}
 		rt = s.pick(cands, path)
 		for _, r := range cands {
 			if r.role == list {
@@ -577,6 +623,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		s.prepare(w, rt, path)
 	case rt.role == adoptList:
 		s.adoptList(w, rt, path)
+	case rt.role == thenCall:
+		writeJSON(w, http.StatusOK, map[string]any{})
+	case rt.role == thenList:
+		s.thenList(w, rt, path)
 	case rt.role == madeList:
 		// What the kind's creates made, as the list answers them.
 		want := routeParams(rt.re, rt.path, path)
@@ -648,6 +698,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			made[fd.Param] = idText(id) // listed by its bare name (Vault's LIST of EAB IDs)
 		}
 		s.owner[key] = owned{k, made}
+		if rt.op.Await != nil {
+			s.answerOp(w, rt.op) // an operation, not the object
+			return
+		}
 		s.replyOp(w, http.StatusCreated, k, rt.op, obj)
 	case req.Method == http.MethodGet:
 		obj, ok := s.store[path]
@@ -897,6 +951,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+// settingsEnvelopes is the envelopes of the settings kinds among rs.
+func settingsEnvelopes(rs []*route) map[string]bool {
+	out := map[string]bool{}
+	for _, r := range rs {
+		if r.kind.Shape == descriptor.Settings && r.kind.Envelope != "" {
+			out[r.kind.Envelope] = true
+		}
+	}
+	return out
+}
+
+// sendingOwn is the routes of rs whose kind's BodyEnvelope req's body
+// carries, or rs where none does.
+func sendingOwn(rs []*route, req *http.Request) []*route {
+	data, _ := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(bytes.NewReader(data))
+	var body map[string]any
+	_ = json.Unmarshal(data, &body)
+	var out []*route
+	for _, r := range rs {
+		if env := r.kind.BodyEnvelope; env != "" && descriptor.Dig(body, env) != nil {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return rs
+	}
+	return out
+}
+
 func cands(rt *route, also []*route) []*route { return append([]*route{rt}, also...) }
 
 // listsOn is the answer to a list read several kinds find their objects in,
@@ -989,6 +1073,15 @@ func (s *Server) pick(rs []*route, path string) *route {
 				if r.kind == k {
 					return r
 				}
+			}
+		}
+	}
+	if _, stored := s.store[path]; !stored {
+		for _, r := range rs {
+			// The list a create that answers no ID is found in, on another
+			// kind's item (an agent's functions), with no item there yet.
+			if r.role == madeList || r.role == adoptList {
+				return r
 			}
 		}
 	}
@@ -1704,6 +1797,37 @@ func (s *Server) ownedBy(k *descriptor.Kind, want map[string]string) (map[string
 	return nil, false
 }
 
+// thenList answers the list an update's follow-up call looks in
+// (Op.Then.Lookup) with the one element it is after: the match filled from
+// the object as the update answered it, and a 1 for each {found.*} the call
+// sends.
+func (s *Server) thenList(w http.ResponseWriter, rt *route, path string) {
+	t := rt.kind.Update.Then
+	var obj map[string]any
+	if key, err := rest.Expand(rt.kind.ItemPath(), routeParams(rt.re, rt.path, path)); err == nil {
+		obj = withServerFields(rt.kind, s.store[key])
+	}
+	elem := map[string]any{}
+	for _, n := range descriptor.RequestFields(t.Request) {
+		if f, ok := strings.CutPrefix(n, "found."); ok {
+			setPath(elem, strings.ReplaceAll(f, ".", "/"), 1)
+		}
+	}
+	for f, tmpl := range t.Lookup.Match {
+		v, ok := descriptor.FillRequest(tmpl, map[string]any{"answer": obj})
+		if !ok {
+			http.Error(w, `{"message":"lookup: the update's answer lacks `+tmpl+`"}`, http.StatusNotFound)
+			return
+		}
+		setPath(elem, strings.ReplaceAll(f, ".", "/"), v)
+	}
+	at := ""
+	if t.Lookup.Find != nil {
+		at = t.Lookup.Find.List
+	}
+	s.replyList(w, at, []any{elem})
+}
+
 // adoptList answers an adopting kind's list (Kind.Adopt): the objects of
 // every kind that adopts from this list whose parameters agree; a kind with
 // none has one there already, made from its sample with the fields
@@ -1770,6 +1894,9 @@ func (s *Server) adoptable(k *descriptor.Kind, kinds []*descriptor.Kind, want ma
 	s.nextID++
 	id := idText(s.nextID)
 	setPath(obj, k.ID.From, id)
+	if k.Adopt.ID != "" {
+		setPath(obj, strings.ReplaceAll(k.Adopt.ID, ".", "/"), id)
+	}
 	s.fillCarried(k, obj)
 	vals := map[string]string{k.ID.Param: id}
 	for n, v := range want {

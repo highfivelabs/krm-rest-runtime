@@ -294,6 +294,16 @@ type Op struct {
 	// that is one part of it (Okta's SAML app settings, settings.app of an
 	// app written by PUT /api/v1/apps/{appId}, as Terraform does).
 	Whole bool `json:"whole,omitempty"`
+	// Merge, on an update: the call sends the object as a read just before
+	// answers it (at the kind's Envelope), with the spec's fields in place:
+	// an API whose write replaces the object, of which the spec names some
+	// fields (Portkey's workspace security_settings, a set of flags). A
+	// read that answers no object fails the update rather than clearing the
+	// rest.
+	Merge bool `json:"merge,omitempty"`
+	// Then, on an update: a call made once the update has answered, which
+	// needs what it (and a list) answered (Then).
+	Then *Then `json:"then,omitempty"`
 	// When, on an action's call: the call is made only where the resource,
 	// as read just before, has these values (dotted fields, compared as
 	// text ignoring case): DigitalOcean powers a droplet off for a resize
@@ -453,6 +463,29 @@ type Adopt struct {
 	// must have, ignoring case: a literal (system: "true"), or a {field}
 	// template filled from the spec ({name}).
 	Match map[string]string `json:"match"`
+	// ID, where the answer at Find.List is the one object that names the
+	// resource, or its elements name it by another field than the
+	// resource's own ID: the field holding the ID (a workspace's
+	// default_guardrail_id). Match may then be empty.
+	ID string `json:"id,omitempty"`
+}
+
+// Then is a call that follows an update, built from what the update
+// answered ({answer.<field>}), what Lookup found ({found.<field>}), the
+// spec's fields and the path parameters. Portkey answers a changed prompt
+// with its new version's ID, lists the versions with their numbers, and
+// makes a version the default by number.
+type Then struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	// Request is the call's whole body, as Op.Request.
+	Request map[string]any `json:"request,omitempty"`
+	// Lookup, if set, is a GET of a list (Find.List says where its array
+	// is) of which the element Match describes is {found.*}.
+	Lookup *Adopt `json:"lookup,omitempty"`
+	// Numbers are Request fields sent as numbers though the template's
+	// value is a string.
+	Numbers []string `json:"numbers,omitempty"`
 }
 
 // Matches reports whether a list element e is the one Match describes,
@@ -980,8 +1013,8 @@ func (k *Kind) validate() error {
 		if (k.Create == nil) == (k.Adopt == nil) || (k.Delete == nil && k.Forget == "" && !k.StateDeletes()) || k.ID == nil {
 			return fmt.Errorf("crud needs create (or adopt: how to find it), delete (or forget: why not, or state.delete) and id")
 		}
-		if k.Adopt != nil && (k.Update == nil || len(k.Adopt.Match) == 0) {
-			return fmt.Errorf("adopt needs an update and match")
+		if k.Adopt != nil && (k.Update == nil || (len(k.Adopt.Match) == 0 && k.Adopt.ID == "")) {
+			return fmt.Errorf("adopt needs an update, and match or id")
 		}
 		if k.Delete != nil && k.Forget != "" {
 			return fmt.Errorf("forget is for a kind with no delete")
@@ -1126,7 +1159,7 @@ func (k *Kind) validate() error {
 		if !CompareRules[rule] {
 			return fmt.Errorf("compare.%s: unknown rule %q", f, rule)
 		}
-		if strings.Contains(f, "/") || strings.Contains(strings.ReplaceAll(f, "[].", "."), "[]") || strings.Contains(f, "..") || strings.HasPrefix(f, ".") {
+		if strings.Contains(f, "/") || strings.Contains(strings.ReplaceAll(strings.TrimSuffix(f, "[]"), "[].", "."), "[]") || strings.Contains(f, "..") || strings.HasPrefix(f, ".") {
 			return fmt.Errorf("compare.%s: a field, dotted inside objects, [] for each element of a list (stages[].startEventLabelId)", f)
 		}
 	}
