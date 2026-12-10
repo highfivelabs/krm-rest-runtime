@@ -367,8 +367,8 @@ the update and drift steps retry a 409 from a resource still being made), `noUpd
 <reason>` (neither the update nor the drift step runs), `driftFull: true`
 (the drift step sends the whole object as read, plus the spec's fields a
 read never returns, such as a secret; for an update that replaces it), and
-`deleteWait`, `lag` (the wait after each create, update and drift write, for
-an API whose reads answer a write late) and `driftOmit` (with `driftFull`:
+`deleteWait`, `lag` (the wait after the kind's `before` calls and after each create,
+update and drift write, for an API that answers a write late) and `driftOmit` (with `driftFull`:
 fields, dotted, a read answers and a write refuses). Calls take `headers` (Atlas's versioned media types), `ok`
 (statuses that count as success) and `save` (response fields, `users/0/id`,
 kept as `{{var:NAME}}`). A `sweep:` entry may name `before`, a path POSTed

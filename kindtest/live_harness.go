@@ -733,6 +733,9 @@ func (r *liveRun) one(t *testing.T, f *descriptor.File, k *descriptor.Kind, lk *
 			r.sleep(d)
 		}
 	}
+	if len(lk.Before) > 0 {
+		lag() // what they made may not be usable yet
+	}
 	got, _ := reconcile("create")
 	lag()
 	params = paramsOf(got)

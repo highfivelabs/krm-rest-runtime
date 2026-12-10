@@ -182,8 +182,9 @@ type LiveKind struct {
 	Stays string `json:"stays,omitempty"`
 	// DeleteWait is how long a delete may take to show (default 60s).
 	DeleteWait string `json:"deleteWait,omitempty"`
-	// Lag is how long the API takes to answer a write: each create, update
-	// and drift write is followed by that wait before the next read
+	// Lag is how long the API takes to answer a write: the kind's before
+	// calls, and each create, update and drift write, are followed by that
+	// wait before the next call
 	// (Datadog's service catalog answers the old entity for a few seconds).
 	Lag string `json:"lag,omitempty"`
 	// DriftOmit lists fields (dotted) a read answers and a write refuses,
