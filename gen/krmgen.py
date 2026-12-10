@@ -1287,6 +1287,7 @@ def build(cfg, base):
     actions_used = set()
     then_used = set()
     create_only_used = set()
+    immutable_used = set()
     compare_used = set()
     settle, settle_used = ov.get("settle") or {}, set()
     keep_slashes_used = set()
@@ -2107,6 +2108,13 @@ def build(cfg, base):
                                "the API cannot update it. Off by default: a change is then reported as drift and nothing is sent. "
                                f"A change to {', '.join(desc['replace'].get('identity') or ['its name'])} is never applied this way."}
         required = sorted({p["field"] for p in params if "." not in p["field"]} | set(desc.get("queryFields") or ()) | {x for x in (st.get("required") or []) if x not in wo})
+        for f in (ov.get("immutable") or {}).get(item) or ():
+            if f not in schema_props:
+                sys.exit(f"overrides.immutable: {item} has no field {f}")
+            schema_props[f] = dict(schema_props[f], **{"x-kubernetes-validations": [{
+                "rule": "self == oldSelf",
+                "message": f"{f} cannot be changed: the API never returns it, so a change would not be applied"}]})
+            immutable_used.add(item)
         spec_schema = {"type": "object", "properties": schema_props}
         # A required field may instead come from another object (fieldRefs)
         # or, if the body takes it, a Secret (secretRefs): a CEL rule each,
@@ -2159,6 +2167,9 @@ def build(cfg, base):
     unused = sorted(set(ov.get("createOnly") or {}) - create_only_used)
     if unused:
         sys.exit(f"overrides.createOnly: no generated kind updates {', '.join(unused)}")
+    unused = sorted(set(ov.get("immutable") or {}) - immutable_used)
+    if unused:
+        sys.exit(f"overrides.immutable: no generated kind is made at {', '.join(unused)}")
     for name, table, used_ in (("updateQuery", update_query, update_query_used), ("queryFields", query_fields, query_fields_used),
                                ("headers", headers_ov, headers_used), ("paramFields", param_fields_ov, param_fields_used),
                                ("outerBody", outer_body, outer_body_used), ("updateID", update_id_ov, update_id_used),

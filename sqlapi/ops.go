@@ -322,6 +322,11 @@ func (k *Kind) Read(ctx context.Context, vals map[string]any, id []string) (map[
 			continue
 		}
 		rows, ok := k.match(rd, res, vals)
+		if !ok {
+			if err := k.unqualified(rd, res, vals); err != nil {
+				return nil, err
+			}
+		}
 		if !ok && optional {
 			continue
 		}
@@ -403,6 +408,40 @@ func fieldRef(v string) (string, bool) {
 		return v[1 : len(v)-1], true
 	}
 	return "", false
+}
+
+// unqualified is an error when a name the spec gives without its database
+// or schema is the end of one a row holds: SHOW answers the full name, so it
+// would never be found and the create would be run again every time.
+func (k *Kind) unqualified(rd descriptor.SQLRead, res *Result, vals map[string]any) error {
+	for _, col := range sortedKeys(rd.Match) {
+		f, isField := fieldRef(rd.Match[col])
+		if !isField {
+			continue
+		}
+		if typ := k.Q.Fields[f].Type; typ != "name" && typ != "namestring" {
+			continue
+		}
+		s, _ := vals[f].(string)
+		want, err := NameParts(s)
+		if err != nil {
+			continue
+		}
+		for i := range res.Rows {
+			got := column(res.Row(i), col)
+			if got == nil {
+				continue
+			}
+			full, err := observedParts(*got)
+			if err != nil || len(full) <= len(want) {
+				continue
+			}
+			if strings.Join(full[len(full)-len(want):], "\x00") == strings.Join(want, "\x00") {
+				return fmt.Errorf("spec.%s %q must be fully qualified: Snowflake answers %s", f, s, *got)
+			}
+		}
+	}
+	return nil
 }
 
 // match finds the rows that are the object's: those whose match columns
