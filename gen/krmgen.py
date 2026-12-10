@@ -19,6 +19,7 @@ import yaml
 
 import drafts
 import graphqlgen
+import specpin
 
 class L(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
     """Leaves dates as strings: specs carry example dates that are not valid ones."""
@@ -1224,6 +1225,8 @@ def build(cfg, base):
     gaps = json.load(open(os.path.join(base, cfg["terraform"]["gaps"])))[cfg["terraform"]["provider"]]["gaps"]
     global TRAILING_SLASH
     TRAILING_SLASH = bool(cfg.get("trailingSlash"))
+    for s in cfg["specs"]:
+        specpin.check(s, base)
     specs = [Spec(os.path.join(base, s["file"]), s.get("strip", ""), bool(cfg.get("formBodiesAsJSON")))
              for s in cfg["specs"]]
     ov = cfg.get("overrides") or {}

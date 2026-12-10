@@ -852,6 +852,11 @@ const CompareUnordered = "unordered"
 // "my-project" and reads it back as {"id": "45...", "slug": "my-project", ...}).
 const CompareSlugObject = "slugObject"
 
+// CompareNameObject: a name or ID, text or a number, read back as the whole
+// object it names, whose "name" or "id" is that value (Hetzner takes
+// server_type: "cx22" and reads it back as {"id": 104, "name": "cx22", ...}).
+const CompareNameObject = "nameObject"
+
 // CompareNodeIDs: a list of IDs read back as a GraphQL connection of the
 // objects they name, {"nodes": [{"id": ...}, ...]}, in any order (GitLab
 // takes a project's complianceFrameworkIds and reads back its
@@ -865,7 +870,7 @@ const CompareNodeIDs = "nodeIDs"
 const CompareSubsetByID = "subsetByID"
 
 // CompareRules are the rules Kind.Compare may name.
-var CompareRules = map[string]bool{CompareSplitSpace: true, CompareEnabledObject: true, CompareEndsWith: true, CompareUnordered: true, CompareSlugObject: true, CompareNodeIDs: true, CompareSubsetByID: true}
+var CompareRules = map[string]bool{CompareSplitSpace: true, CompareEnabledObject: true, CompareEndsWith: true, CompareUnordered: true, CompareSlugObject: true, CompareNameObject: true, CompareNodeIDs: true, CompareSubsetByID: true}
 
 // ReadinessDraft marks a draft kind (Kind.Draft).
 const ReadinessDraft = "draft"
@@ -1764,7 +1769,7 @@ func PickField(body map[string]any, path string) (map[string]any, bool) {
 // trimEach is a compare path without a final [] where its rule is for each
 // value of a list: a list of slugs read back as the objects they name.
 func trimEach(path, rule string) string {
-	if rule == CompareSlugObject {
+	if rule == CompareSlugObject || rule == CompareNameObject {
 		return strings.TrimSuffix(path, "[]")
 	}
 	return path

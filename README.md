@@ -19,6 +19,7 @@ and this module does the rest.
 | Package | What |
 | --- | --- |
 | `gen/krmgen.py` | The generator: a vendor's OpenAPI spec + Terraform's resource list → `types.yaml`, CRDs, report. Keeps only API resources that fill a Terraform gap. Also writes `docs/coverage/` (`resources.csv`, `services.csv`, `README.md`): every API resource it finds in the spec, ours where a kind covers it, official where the Terraform type matched to it is in the gaps file's optional `covered` list (the vendor's own operators'), the denominator of the vendor's API coverage in the KRM Registry |
+| `gen/specpin.py` | A vendor's spec pins (`hack/gen/vendor.yaml` `specs`): a `url` carries a 40-character commit or, for a spec served from a vendor's own host, comes with the file's `sha256`. Run on a `vendor.yaml`, it downloads the `sha256` specs; the generator refuses a spec that is not the pinned one |
 | `gen/graphqlgen.py` | The generator's hand-written kinds: one file each (`hack/gen/graphql/<name>.yaml`, `hack/gen/kinds/<name>.yaml`: the GraphQL documents or REST calls, how the spec fills them, the fields), for resources a vendor manages only through GraphQL, through GraphQL and REST both, or through REST calls no OpenAPI item pairs. See "GraphQL kinds" and "Hand-written kinds" below |
 | `gen/examples.py` | A vendor's `examples/<Kind>/with-<Parent>.yaml`: each kind its live test gives another resource's ID, shown with that resource as an object of its own kind, joined by `spec.fieldRefs` (from `hack/live/live.yaml`); and, from the repository's Upjet facts (`hack/upjet/*.json`, delivered by the factory), each reference from a kind's string field to a kind served here, unless `hack/gen/examples-skip.yaml` says why it does not hold |
 | `gen/drafts.py` | The generator's draft kinds: a skeleton for every Terraform gap type no kind covers, never reconciled (see "Draft kinds" below) |
@@ -454,7 +455,9 @@ Beyond the shape, a descriptor can say:
   `{"url": ..., "enabled": true}`; `nodeIDs`: `["gid://x/1"]` and
   `{"nodes": [{"id": "gid://x/1"}]}`; `subsetByID`: a list of objects read
   back with more elements than written, in any order, each written one the
-  same as the element read with its `id`: Cloudflare's managed transforms);
+  same as the element read with its `id`: Cloudflare's managed transforms;
+  `nameObject`: a name or ID, text or a number, and `{"id": ..., "name":
+  ...}`: Hetzner's `server_type`, `image` and `location`);
   the fake reads them back in that form.
 - `compare` inside objects and lists' elements: a field dotted, `[]` for
   each element of a list, each compared with the element of the same index
@@ -971,7 +974,7 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 | `overrides.then` | `{<item path>: {method, path, request, lookup, numbers}}`: a call that follows the update; the descriptor's `then` |
 | `overrides.actions` | `{<item path>: [{fields, calls: [{method, path, request \| body, when, await}]}]}`: fields the API changes by calls of their own rather than the update (DigitalOcean's droplet resize and rename, `POST .../actions`); the descriptor's `actions` |
 | `overrides.keepSlashes` | `{<item path>: [path]}`: path parameters whose values keep their slashes (`{+path}`: a GitHub file in a directory, `.../contents/docs/README.md`, as go-github sends it) |
-| `overrides.compare` | `{<item path>: {<field>: <rule>}}`: top-level fields the API reads back in another form than it takes. `splitSpace`: a string of space-separated words, read back as an array of them in any order (GitLab's application `scopes`). `enabledObject`: a value read back as `{"enabled": value}` (GitHub's branch protection `enforce_admins`). `subsetByID`: a list of objects read back with every element the API has, compared by `id` (Cloudflare's managed transforms); the descriptor's `compare` |
+| `overrides.compare` | `{<item path>: {<field>: <rule>}}`: top-level fields the API reads back in another form than it takes. `splitSpace`: a string of space-separated words, read back as an array of them in any order (GitLab's application `scopes`). `enabledObject`: a value read back as `{"enabled": value}` (GitHub's branch protection `enforce_admins`). `subsetByID`: a list of objects read back with every element the API has, compared by `id` (Cloudflare's managed transforms). `nameObject`: a name or ID read back as the object it names (Hetzner's `server_type`); the descriptor's `compare` |
 | `overrides.bodyArray` | `[<item path>, ...]`: request body is a JSON array of one item (`[body]`), or such an array inside a request envelope (PagerDuty's `{"subscribers": [...]}`: the one `overrides.envelope` names, or the body's only field); CRD takes the item's fields (`bodyArray: true`, Atlas's `AccessListApiKey`) |
 | `overrides.bodyField` | `{<item path>: <field>}`: request and unwrapped response are a bare JSON array, placed in `spec.<field>` (`bodyField: <field>`, Cloudflare's `CloudConnectorRules`) |
 | `overrides.multipart` | `[<item path>, ...]`: request body is `multipart/form-data`; binary upload fields become `{name, content, contentBase64, contentType}` objects (`multipart: {files: [...]}`). An entry `{path, files: [file], calls: [create]}` also makes upload fields of string fields the spec does not type as binary (Cloudflare's caption `file`), and makes only those calls multipart (Grafana k6's load test, updated with JSON; the descriptor's `multipart.calls`) |

@@ -4,6 +4,7 @@
 package reconciler
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -258,5 +259,25 @@ func TestCompareNodeIDs(t *testing.T) {
 	other := map[string]any{"ids": map[string]any{"nodes": []any{map[string]any{"id": "gid://x/1"}}}}
 	if f := Drift(desired, Normalize(k, desired, other), nil); f == "" {
 		t.Error("one ID missing: no drift")
+	}
+}
+
+func TestSameUnderNameObject(t *testing.T) {
+	obj := map[string]any{"id": json.Number("104"), "name": "cx22"}
+	for _, c := range []struct {
+		written any
+		read    any
+		same    bool
+	}{
+		{"cx22", obj, true},
+		{"104", obj, true},
+		{json.Number("104"), obj, true},
+		{"cx32", obj, false},
+		{"", obj, false},
+		{"cx22", "cx22", false},
+	} {
+		if got := sameUnder(descriptor.CompareNameObject, c.written, c.read); got != c.same {
+			t.Errorf("nameObject(%v, %v) = %v, want %v", c.written, c.read, got, c.same)
+		}
 	}
 }

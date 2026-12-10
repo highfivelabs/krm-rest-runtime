@@ -20,6 +20,32 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-09
+
+### Added
+
+- `gen/specpin.py <vendor.yaml>` (HFL-860): downloads each spec that
+  `vendor.yaml` pins by `sha256`, for one served from a vendor's own host,
+  and refuses it when its checksum differs. A vendor repository's
+  `fetch-specs.sh` can call it in place of its own `curl` and `sha256sum`.
+- `compare: nameObject` (HFL-860): a name or ID, text or a number, read back
+  as the object it names (`{"id": 104, "name": "cx22"}`).
+
+### Fixed
+
+- The fake, for APIs that make links by actions (HFL-860): several link
+  kinds read on one parent answer together; a call is told apart by the
+  literals inside its lists and by a literal `null`; and a create that
+  awaits an operation answers the object beside it where the kind takes its
+  ID from the create (`{"image": ..., "action": ...}`).
+
+### Changed
+
+- krmgen refuses a spec that is not the pinned one: a `sha256` spec whose
+  file has another checksum, or a `url` with neither a 40-character commit
+  nor a `sha256`. Nothing to do unless a repository has such a url: set
+  `sha256` to the file's checksum.
+
 ## [0.28.0] - 2026-12-09
 
 ### Added

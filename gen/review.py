@@ -19,6 +19,7 @@ import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import yaml
 import krmgen as K
+import specpin
 
 d = sys.argv[1]
 cfgp = f"{d}/hack/gen/vendor.yaml"
@@ -26,7 +27,7 @@ cfg = yaml.load(open(cfgp), Loader=K.L)
 f, crds, conn = K.build(cfg, os.path.dirname(os.path.abspath(cfgp)))
 seen = {a["kind"]: a for a in K.AUDIT}
 spec = cfg["specs"][0]
-out = {"vendor": cfg["vendor"], "title": cfg["title"], "spec": spec.get("url"), "pinned": "sha256" in spec or bool(re.search(r"/[0-9a-f]{40}/", spec.get("url") or "")),
+out = {"vendor": cfg["vendor"], "title": cfg["title"], "spec": spec.get("url"), "pinned": specpin.pin(spec) in ("sha256", "commit"),
        "kinds": []}
 gaps = json.load(open(os.path.join(os.path.dirname(cfgp), cfg["terraform"]["gaps"])))[cfg["terraform"]["provider"]]
 out["tf"] = {"total": gaps["total"], "covered_by_operators": gaps.get("covered_by_operators", len(gaps.get("covered", []))), "gaps": len(gaps["gaps"]),

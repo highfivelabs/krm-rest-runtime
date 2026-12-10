@@ -699,7 +699,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		s.owner[key] = owned{k, made}
 		if rt.op.Await != nil {
-			s.answerOp(w, rt.op) // an operation, not the object
+			// An operation, beside the object where the kind takes its ID
+			// from this answer (Hetzner's create_image: {"image", "action"})
+			// rather than finding it.
+			var beside map[string]any
+			if k.Envelope != "" && (k.ID == nil || k.ID.Find == nil) {
+				beside, _ = descriptor.Wrap(k.Envelope, obj).(map[string]any)
+			}
+			s.answerOpWith(w, rt.op, beside)
 			return
 		}
 		s.replyOp(w, http.StatusCreated, k, rt.op, obj)
@@ -1295,7 +1302,8 @@ func (s *Server) prepare(w http.ResponseWriter, rt *route, path string) {
 // readBack is obj as the API reads it back: fields with a Compare rule in
 // the API's own form (splitSpace: the words of a string, as an array;
 // enabledObject: the value as {"enabled": value}; slugObject: the value as
-// {"slug": value, "id": ...}; nodeIDs: the IDs as {"nodes": [{"id": ...}]},
+// {"slug": value, "id": ...}; nameObject: a name as {"name": value, "id": ...}
+// and a number as the id; nodeIDs: the IDs as {"nodes": [{"id": ...}]},
 // in another order).
 // readBackAt is v with the value at path (field names, "[]" for each
 // element of a list) in the form rule says the API reads it back in.
@@ -1369,6 +1377,14 @@ func readBack(k *descriptor.Kind, obj map[string]any) map[string]any {
 		}
 		if str, ok := out[f].(string); ok && rule == descriptor.CompareSlugObject {
 			out[f] = map[string]any{"slug": str, "id": "1"}
+		}
+		if rule == descriptor.CompareNameObject {
+			switch v := out[f].(type) {
+			case string:
+				out[f] = map[string]any{"name": v, "id": json.Number("1")}
+			case json.Number, float64, int, int64:
+				out[f] = map[string]any{"name": "fake", "id": v}
+			}
 		}
 		if str, ok := out[f].(string); ok && rule == descriptor.CompareSplitSpace {
 			words := []any{}

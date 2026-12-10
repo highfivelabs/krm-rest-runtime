@@ -179,11 +179,29 @@ func actionTemplate(op *descriptor.Op) any {
 // string value of tmpl, where tmpl has it.
 func literalsMatch(tmpl, sent any) bool {
 	switch t := tmpl.(type) {
+	case []any:
+		l, _ := sent.([]any)
+		for i, v := range t {
+			var got any
+			if i < len(l) {
+				got = l[i]
+			}
+			if !literalsMatch(v, got) {
+				return false
+			}
+		}
 	case map[string]any:
 		m, _ := sent.(map[string]any)
 		for f, v := range t {
-			if _, isObj := v.(map[string]any); isObj {
+			switch v.(type) {
+			case map[string]any, []any:
 				if !literalsMatch(v, m[f]) {
+					return false
+				}
+				continue
+			case nil:
+				// {"dns_ptr": null} undoes what a value there makes.
+				if got, ok := m[f]; !ok || got != nil {
 					return false
 				}
 				continue
