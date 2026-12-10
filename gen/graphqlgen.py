@@ -385,7 +385,7 @@ def claimed_types(cfg, base):
 def build_kinds(cfg, base, gaps, ctx):
     """The vendor's GraphQL kinds and their CRDs. ctx holds the generator's
     helpers and state: camel, plural, structural, required_rules,
-    fill_descriptions, crd, Spec, FIELD_REFS, TF_DOCS, used, live."""
+    crd, Spec, FIELD_REFS, used, live."""
     gq, hw = cfg.get("graphql"), cfg.get("handwritten")
     if not gq and not hw:
         return [], []
@@ -651,7 +651,7 @@ def build_kinds(cfg, base, gaps, ctx):
                 desc["state"]["before"] = before
             if st["field"] not in fields:
                 fields[st["field"]] = {"type": "string", "enum": sorted(calls),
-                                       "description": st.get("description") or "The state to put it in, by its call ("
+                                       "description": "The state to put it in, by its call ("
                                        + ", ".join("%s: %s %s" % (v, c["method"], c["path"]) for v, c in sorted(calls.items())) + ")"
                                        + (f"; deleting the object sets {st['delete']}." if st.get("delete") else ". Unset: left as it is.")}
         if src.get("multipart"):
@@ -753,7 +753,6 @@ def build_kinds(cfg, base, gaps, ctx):
             spec_schema["x-kubernetes-validations"] = rules
         if req:
             spec_schema["required"] = req
-        ctx["fill_descriptions"](spec_schema, [ctx["TF_DOCS"].get(t) or {} for t in tf])
         ops = [desc[n]["graphql"]["operation"] for n in gql_ops]
         calls = [f"{desc[n]['method']} {desc[n]['path']}" for n in rest_ops]
         item = f"{endpoint} (GraphQL: {', '.join(ops)})" if ops else ""
