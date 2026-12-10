@@ -22,6 +22,13 @@ in the pull requests (#1 to #34).
 
 ## [0.31.0] - 2026-12-10
 
+### Added
+
+- `describe:` in `vendor.yaml` (HFL-1167): `{<Kind>: {<spec path>: <text>}}`
+  sets a field's CRD description, in our own words, for behaviour a user needs
+  and a schema can't say. A kind or path that doesn't exist fails the
+  generator.
+
 ### Changed
 
 - Generated files carry no description or summary text from a vendor's
