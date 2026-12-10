@@ -20,7 +20,8 @@ In CHECKOUT (a working tree, edited in place):
   - the hand-written inputs (hack/gen/kinds, hack/gen/supplement,
     hack/gen/sql, hack/gen/graphql, hack/handwritten, hack/gen/vendor.yaml)
     lose every `description:` and `summary:` that documents a schema; one
-    under a data key (a sample object's own field) is a value and stays;
+    under a data key (a sample object's own field) is a value and stays, as is
+    a single word (a name a call maps to);
   - in the same inputs, a comment block that names the Terraform provider's
     source (terraform-provider-..., pkg/sdk, pkg/resources) goes.
 Each edited YAML file must load to the same data as before minus the
@@ -90,52 +91,63 @@ def count_desc(x):
     return 0
 
 
-# Below a data key a description is a value the reconciler sends or expects (a
-# sample object's own description field), and stays.
-DATA_KEYS = {"sample", "samples", "example", "examples", "x-example", "default", "defaults", "value", "values",
-             "body", "match", "spec", "const"}
+# A description is documentation only beside one of these keys (a schema, a
+# field, a kind, an operation or a parameter), and only when it is prose: a
+# string with no space is a name a call or a column maps to. Below a data key
+# it is a value the reconciler sends or expects (a sample object's own
+# description field, a GraphQL variable, a SQL clause), and stays.
+SCHEMA_KEYS = {"type", "properties", "items", "enum", "format", "$ref", "allOf", "oneOf", "anyOf",
+               "required", "readOnly", "writeOnly", "nullable", "additionalProperties", "pattern",
+               "minimum", "maximum", "minLength", "maxLength", "operationId", "summary", "parameters",
+               "responses", "requestBody", "in", "kind", "shape", "fields", "plural", "content",
+               "schema", "x-kubernetes-preserve-unknown-fields"}
+DATA_KEYS = {"sample", "samples", "example", "examples", "x-example", "default", "value", "values",
+             "body", "match", "spec", "const", "variables", "columns", "listColumns", "alter", "unset",
+             "add", "remove"}
 
 
 # Keys whose values map names to field schemas: what sits under one of them is
 # a field's definition, whatever the field is called (a field named "value"
 # or "default" is still a field). extraFields nests one level more (path, then
 # field name).
-NAME_KEYS = {"fields", "properties", "params", "schemas", "definitions", "patternProperties", "extraFields"}
+NAME_KEYS = {"fields", "properties", "params", "schemas", "definitions", "patternProperties", "extraFields", "responses"}
 
 
-def _walk(data, doc, names, found):
+def _walk(data, doc, schema, names, found):
     """data without its documentation text, adding each removed string to
-    found. doc: not inside data; names: this dict maps names to definitions,
-    so its keys are field names and not documentation."""
+    found. doc: not inside data; schema: this dict is a field definition;
+    names: this dict maps names to definitions, so its keys are names and not
+    documentation."""
     if isinstance(data, list):
-        return [_walk(v, doc, False, found) for v in data]
+        return [_walk(v, doc, schema, False, found) for v in data]
     if not isinstance(data, dict):
         return data
+    is_doc = doc and not names and (schema or bool(SCHEMA_KEYS.intersection(data)))
     out = {}
     for k, v in data.items():
-        if doc and not names and k in PROSE and isinstance(v, str):
+        if is_doc and k in PROSE and isinstance(v, str) and (len(v.split()) > 1 or v.endswith(".")):
             found.append(v)
             continue
         if names:
-            out[k] = _walk(v, doc, k == "extraFields", found)
+            out[k] = _walk(v, doc, True, k == "extraFields", found)
         elif k == "extraFields" and isinstance(v, dict):  # path, then field name
-            out[k] = {path: _walk(flds, doc, True, found) for path, flds in v.items()}
+            out[k] = {path: _walk(flds, doc, False, True, found) for path, flds in v.items()}
         elif k in NAME_KEYS:
-            out[k] = _walk(v, doc, True, found)
+            out[k] = _walk(v, doc, False, True, found)
         else:
-            out[k] = _walk(v, doc and k not in DATA_KEYS, False, found)
+            out[k] = _walk(v, doc and k not in DATA_KEYS, False, False, found)
     return out
 
 
 def drop_desc(data):
     """data minus its documentation text."""
-    return _walk(data, True, False, [])
+    return _walk(data, True, False, False, [])
 
 
 def removable(data):
     """The strings drop_desc removes."""
     found = []
-    _walk(data, True, False, found)
+    _walk(data, True, False, False, found)
     return set(found)
 
 

@@ -60,6 +60,10 @@ def strip_prose(doc):
             for k in factsonly.PROSE:
                 if isinstance(x.get(k), str):
                     del x[k]
+            # An example that is a sentence is the vendor's words too, and a
+            # sample or a fake answer would repeat it.
+            if isinstance(x.get("example"), str) and len(x["example"].split()) > 1:
+                del x["example"]
             stack.extend(x.values())
         elif isinstance(x, list):
             stack.extend(x)
@@ -2845,6 +2849,15 @@ def write_coverage(out, cfg, base):
              "`terraform` (the Terraform gap types matched to it), `official_terraform`, `ours_kinds` |",
              "| `services.csv` | service | `resources_total`, `resources_official`, `resources_ours_beyond`, `pct_covered` |"]
     open(os.path.join(d, "README.md"), "w").write("\n".join(lines) + "\n")
+OUR_FIELDS = {"connectionRef", "secretRefs", "fieldRefs", "replaceOnChange"}
+# Not "encoded": Terraform's json_data_encoded is a string, the API's jsonData an object.
+TF_SUFFIXES = {"enabled", "mode", "name", "username", "id", "ids", "uid", "type", "config", "settings"}
+
+
+def attr_norm(name):
+    """A field or attribute name, compared ignoring case, _ and -."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
 
 FIELD_REFS = {
     "type": "object",
