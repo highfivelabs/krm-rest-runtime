@@ -2286,6 +2286,7 @@ def build(cfg, base):
     DRAFT_INFO.update(drafts.build(cfg, base, specs, gaps, prefix, kinds, crds, used, sys.modules[__name__],
                                    json.load(open(tfs)) if os.path.exists(tfs) else None))
     DRAFT_INFO["gaps"] = len(gaps)
+    set_describe(crds, cfg.get("describe"))
     connection = connection_crd(cfg)
     f = {"vendor": vendor, "connection": {"group": f"core.{suffix}", "version": "v1alpha1", "kind": cfg["connectionKind"]}, "kinds": kinds}
     coverage(cfg, base, ov, prefix, found, [k for k in f["kinds"] if k.get("readiness") != "draft"])
@@ -3010,6 +3011,35 @@ def crd(group, kind, plural_, item, r, spec_schema, desc):
                                            "atProvider": {"type": "object", "x-kubernetes-preserve-unknown-fields": True},
                                            "conditions": {"type": "array", "items": {"type": "object", "x-kubernetes-preserve-unknown-fields": True}}}}},
                                    "required": ["spec"]}}}]}}
+
+
+def set_describe(crds, describe):
+    """vendor.yaml describe: {<Kind>: {<spec path>: <text>}}: behaviour a user
+    needs and a schema can't say, in our own words, never a vendor's
+    (HFL-1167). Paths are dotted from "spec" (spec.model.speed); "[]" steps
+    into a list's items (spec.rules[].action)."""
+    for kind, fields in (describe or {}).items():
+        mine = [c for c in crds if c["spec"]["names"]["kind"] == kind]
+        if not mine:
+            sys.exit(f"describe: no generated kind named {kind}")
+        for fpath, text in fields.items():
+            parts = fpath.replace("[]", ".[]").split(".")
+            if parts[0] != "spec":
+                sys.exit(f"describe: {kind}: {fpath} must start with spec")
+            found = False
+            for c in mine:
+                props = c["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]
+                # Schemas are shared between kinds: copy before writing.
+                node = props["spec"] = json.loads(json.dumps(props["spec"]))
+                for part in parts[1:]:
+                    node = node.get("items") if part == "[]" else (node.get("properties") or {}).get(part)
+                    if node is None:
+                        break
+                else:
+                    node["description"] = text
+                    found = True
+            if not found:
+                sys.exit(f"describe: {kind} has no field {fpath}")
 
 
 def connection_crd(cfg):

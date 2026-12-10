@@ -52,6 +52,7 @@ step "python3 gen/coverage_test.py" python3 gen/coverage_test.py
 step "python3 gen/required_rules_test.py" python3 gen/required_rules_test.py
 step "python3 gen/specpin_test.py" python3 gen/specpin_test.py
 step "python3 gen/factsonly_test.py" python3 gen/factsonly_test.py
+step "python3 gen/describe_test.py" python3 gen/describe_test.py
 
 if $report; then
   sha=$(git rev-parse HEAD)
