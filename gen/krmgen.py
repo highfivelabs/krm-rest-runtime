@@ -18,6 +18,7 @@ import copy, json, os, re, sys
 import yaml
 
 import drafts
+import factsonly
 import graphqlgen
 import specpin
 
@@ -43,9 +44,36 @@ def dump(obj):
 # ---------------------------------------------------------------- spec
 
 
+def strip_prose(doc):
+    """A vendor's specification without its description and summary text, in
+    place. No generated file carries a vendor's words, whatever the spec's
+    license (HFL-1167): descriptions are ours, worded from names, types,
+    formats, enums and defaults. A property named description is a mapping,
+    and stays."""
+    stack, seen = [doc], set()
+    while stack:
+        x = stack.pop()
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        if isinstance(x, dict):
+            for k in factsonly.PROSE:
+                if isinstance(x.get(k), str):
+                    del x[k]
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+    return doc
+
+
+def load_source(path):
+    """A hand-written generator source, without any description or summary."""
+    return factsonly.drop_desc(yaml.load(open(path), Loader=L))
+
+
 class Spec:
     def __init__(self, path, strip="", form_bodies=False):
-        self.doc = json.load(open(path)) if path.endswith(".json") else yaml.load(open(path), Loader=L)
+        self.doc = strip_prose(json.load(open(path)) if path.endswith(".json") else yaml.load(open(path), Loader=L))
         self.strip = strip
         self.form_bodies = form_bodies  # vendor.yaml formBodiesAsJSON
         self.name = os.path.basename(path)
@@ -1174,7 +1202,6 @@ def element_build(cfg, r, sp, kind, group, env_cfg, ov, kinds, crds, live, spec_
     if required:
         spec_schema["required"] = required
     also = cfg["terraform"].get("docsAlso") or {}
-    fill_descriptions(spec_schema, [TF_DOCS.get(t) or {} for t in r["tf"] + [o for t in r["tf"] for o in also.get(t) or []]])
     crds.append(crd(group, kind, plural(kind), item, r, spec_schema, desc))
     AUDIT.append({"kind": kind, "item": item, "body": sorted(f for f in fields if f not in param_fields), "resp": [], "anyBody": False, "free": []})
 
@@ -1258,9 +1285,7 @@ def build(cfg, base):
     live = live_records(cfg, base)
     # Terraform providers are MPL-2.0: their prose (attribute descriptions,
     # from the registry docs or the schema) is never copied into our files.
-    # Descriptions come from the vendor's OpenAPI spec, or none.
-    TF_DOCS.clear()
-    DESC_STATS.update(fields=0, openapi=0)
+    # No vendor's description text is either (strip_prose).
     if os.path.exists(os.path.join(base, "terraform-docs.json")):
         sys.exit("hack/gen/terraform-docs.json holds the Terraform provider's prose (MPL-2.0), which is never copied "
                  "into this repository: delete it")
@@ -1870,7 +1895,7 @@ def build(cfg, base):
                 desc["state"]["delete"] = str(st["delete"])
                 desc.pop("forget", None)  # put in that state, not let go
             fields[st["field"]] = {"type": "string", "enum": sorted(calls),
-                                   "description": st.get("description") or "The state to put it in, by its call (" + ", ".join("%s: %s %s" % (v, c["method"], c["path"]) for v, c in sorted(calls.items())) + ")"
+                                   "description": "The state to put it in, by its call (" + ", ".join("%s: %s %s" % (v, c["method"], c["path"]) for v, c in sorted(calls.items())) + ")"
                                    + (f"; deleting the object sets {st['delete']}." if st.get("delete") else ". Unset: left as it is.")}
             states_used.add(item)
         if item in (ov.get("deleteBody") or {}):
@@ -1952,8 +1977,6 @@ def build(cfg, base):
             for name in qf:
                 prm = qf_schema[name]
                 fs = dict(structural(sp, sp.flatten(prm.get("schema") or {"type": "string"})))
-                if prm.get("description") and not fs.get("description"):
-                    fs["description"] = prm["description"]
                 fields[name] = fs
             query_fields_used.add(item)
         if envelope:
@@ -2124,7 +2147,6 @@ def build(cfg, base):
             set_any_value(spec_schema, fpath, item)
             any_value_used.add(item)
         also = cfg["terraform"].get("docsAlso") or {}
-        fill_descriptions(spec_schema, [TF_DOCS.get(t) or {} for t in r["tf"] + [o for t in r["tf"] for o in also.get(t) or []]])
         crds.append(crd(group, kind, plural(kind), item, r, spec_schema, desc))
     unused = sorted(set(any_value) - any_value_used)
     if unused:
@@ -2250,9 +2272,9 @@ def build(cfg, base):
     # Resources whose only API is GraphQL, written by hand (graphqlgen.py).
     gq_kinds, gq_crds = graphqlgen.build_kinds(cfg, base, gaps, {
         "Spec": Spec, "camel": camel, "plural": plural, "structural": structural, "sample_value": sample_value,
-        "required_rules": required_rules, "fill_descriptions": fill_descriptions, "crd": crd,
-        "FIELD_REFS": FIELD_REFS, "TF_DOCS": TF_DOCS, "used": used, "live": live,
-        "load": lambda p: yaml.load(open(p), Loader=L)})
+        "required_rules": required_rules, "crd": crd,
+        "FIELD_REFS": FIELD_REFS, "used": used, "live": live,
+        "load": load_source})
     kinds += gq_kinds
     crds += gq_crds
     if cfg.get("sql"):
@@ -2402,7 +2424,6 @@ def order_kinds(cfg, specs, gaps, prefix, kinds, crds, live, orders):
             spec_schema["x-kubernetes-validations"] = rules
         if required:
             spec_schema["required"] = required
-        fill_descriptions(spec_schema, [TF_DOCS.get(tf) or {}])
         crds.append(crd(group, kind, plural(kind), w["path"], {"tf": [tf]}, spec_schema, desc))
 
 
@@ -2545,7 +2566,7 @@ def sql_kinds(cfg, base, gaps, prefix, kinds, crds, live):
     names = {(k["group"], k["kind"]) for k in kinds}
     suffix = cfg["groupSuffix"]
     for fn in files:
-        src = yaml.load(open(os.path.join(src_dir, fn)), Loader=L)
+        src = load_source(os.path.join(src_dir, fn))
         where = f"sql/{fn}"
         kind = src.get("kind") or sys.exit(f"{where}: kind is required")
         tfs = list(src.get("terraform") or [])
@@ -2729,16 +2750,12 @@ def sql_kinds(cfg, base, gaps, prefix, kinds, crds, live):
             spec_schema["x-kubernetes-validations"] = rules
         if required:
             spec_schema["required"] = required
-        fill_descriptions(spec_schema, [TF_DOCS.get(t) or {} for t in tfs])
         what = " ".join(w for w in (q.get("create") or sql_set_words(q)).split()[:4] if re.fullmatch(r"[A-Z][A-Z0-9_]*", w))
         r = {"tf": tfs}
         c = crd(group, kind, plural(kind), f"{endpoint} ({what})", r, spec_schema, desc)
-        if src.get("description"):
-            c["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["description"] = src["description"].strip()
         crds.append(c)
 
 
-TF_DOCS = {}     # always empty: Terraform's prose is MPL-2.0 and never copied (kept for graphqlgen's context)
 DRAFT_INFO = {}  # vendor.yaml hardBlocks and draftNotes, and the gap count, for the report
 COVERAGE = []    # one row per API resource the spec has, for docs/coverage (coverage())
 NOT_A_SERVICE = re.compile(r"^(api|rest|public|v\d+([a-z]+\d*)?)$")
@@ -2828,7 +2845,6 @@ def write_coverage(out, cfg, base):
              "`terraform` (the Terraform gap types matched to it), `official_terraform`, `ours_kinds` |",
              "| `services.csv` | service | `resources_total`, `resources_official`, `resources_ours_beyond`, `pct_covered` |"]
     open(os.path.join(d, "README.md"), "w").write("\n".join(lines) + "\n")
-DESC_STATS = {}  # spec fields described, and from where, for the report
 OUR_FIELDS = {"connectionRef", "secretRefs", "fieldRefs", "replaceOnChange"}
 # Not "encoded": Terraform's json_data_encoded is a string, the API's jsonData an object.
 TF_SUFFIXES = {"enabled", "mode", "name", "username", "id", "ids", "uid", "type", "config", "settings"}
@@ -2837,24 +2853,6 @@ TF_SUFFIXES = {"enabled", "mode", "name", "username", "id", "ids", "uid", "type"
 def attr_norm(name):
     """A field or attribute name, compared ignoring case, _ and -."""
     return re.sub(r"[^a-z0-9]", "", name.lower())
-
-
-def fill_descriptions(spec_schema, docs):
-    """Count the spec fields the OpenAPI spec describes, for the report.
-    Nothing is filled in: Terraform's descriptions are MPL-2.0 prose, never
-    copied (docs is ignored)."""
-    def walk(props, path):
-        for name, p in (props or {}).items():
-            if not path and name in OUR_FIELDS:
-                continue
-            here = path + [attr_norm(name)]
-            DESC_STATS["fields"] += 1
-            if p.get("description"):
-                DESC_STATS["openapi"] += 1
-            walk(p.get("properties"), here)
-            items = p.get("items") or {}
-            walk(items.get("properties"), here)
-    walk(spec_schema.get("properties"), [])
 
 
 FIELD_REFS = {
@@ -3131,14 +3129,6 @@ def main():
              + (f"; {len(drafts_)} drafts (below)" if drafts_ else "")
              + (f"; {len(hard)} not built (vendor.yaml hardBlocks)" if hard else "") + ".", "",
              "| Kind | API group | Shape | API path | Terraform | Readiness |", "| --- | --- | --- | --- | --- | --- |"]
-    st = DESC_STATS
-    if st.get("fields"):
-        described = st["openapi"]
-        # vendor.yaml descriptionSource: where a vendor with no OpenAPI spec
-        # takes them from (Anthropic: its Apache-2.0 provider's schema).
-        source = cfg.get("descriptionSource") or "from the OpenAPI spec (never from the Terraform provider: its prose is MPL-2.0)"
-        lines[-2:-2] = [f"Field descriptions: {described} of {st['fields']} spec fields ({100 * described // st['fields']}%), "
-                        f"{source}.", ""]
     for k in kinds:
         if k.get("unread"):
             api = f"`{k['update']['path']}` (never read)"

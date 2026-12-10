@@ -20,6 +20,19 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-10
+
+### Changed
+
+- Generated files carry no description or summary text from a vendor's
+  specification, whatever its license. `gen/krmgen.py` drops it when it
+  loads a spec or a hand-written source, and the report no longer counts
+  described fields. `gen/factsonly.py` now removes, and with `--check`
+  refuses, every such string in a vendor repository's generator inputs; it
+  no longer takes `--spec`. In a vendor repository: run
+  `factsonly.py <checkout>`, then regenerate, and drop `descriptionSource`
+  from `vendor.yaml`.
+
 ## [0.30.0] - 2026-12-09
 
 ### Added
