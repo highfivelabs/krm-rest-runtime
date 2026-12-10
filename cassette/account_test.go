@@ -30,6 +30,8 @@ func TestAccountIdentifiersRedactedByDefault(t *testing.T) {
 		// A query's result is positional: no field names the values.
 		{Method: "POST", Path: "/api/v2/statements", Status: 200, Response: `{"data":[["STORAGE_AWS_EXTERNAL_ID","` + external + `"],["` + arn + `","` + locator + `","` + org + `"]]}`},
 		{Method: "GET", Path: "/services/P1", Status: 200, Response: `{"html_url":"https://` + sub + `.pagerduty.com/services/P1","self":"https://api.pagerduty.com/services/P1","note":"` + sub + `","role":"arn:aws:iam::123456789012:user/sample"}`},
+		// Placeholders and placeholder words are not an account's.
+		{Method: "GET", Path: "/schedules/P2", Status: 200, Response: `{"a":"https://subdomain.pagerduty.com/p","b":"https://{{cred:subdomain}}.pagerduty.com/p"}`},
 		{Method: "GET", Path: "/api/v2/monitor/1", Status: 200, Response: `{"org_id":` + orgID + `,"id":1,"nested":"{\"org_id\":` + orgID + `}"}`},
 	}}).ScrubbedWith(NewScrubber(), nil, k)
 	all := cassetteText(c)
@@ -38,7 +40,7 @@ func TestAccountIdentifiersRedactedByDefault(t *testing.T) {
 			t.Errorf("%s is left:\n%s", v, all)
 		}
 	}
-	for _, v := range []string{"https://api.pagerduty.com/services/P1", "arn:aws:iam::123456789012:user/sample", ".pagerduty.com/services/P1", `"org_id":0`} {
+	for _, v := range []string{"https://api.pagerduty.com/services/P1", "arn:aws:iam::123456789012:user/sample", ".pagerduty.com/services/P1", `"org_id":0`, "https://subdomain.pagerduty.com/p", "https://{{cred:subdomain}}.pagerduty.com/p"} {
 		if !strings.Contains(all, v) {
 			t.Errorf("%s was redacted:\n%s", v, all)
 		}

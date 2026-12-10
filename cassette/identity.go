@@ -70,11 +70,11 @@ var accountHosts = []struct {
 }{
 	{
 		regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-]|%2f)([a-z0-9][a-z0-9_-]*)(?:\.[a-z0-9-]+)*\.snowflakecomputing\.com`),
-		map[string]bool{"app": true, "registry": true, "www": true, "docs": true},
+		map[string]bool{"app": true, "registry": true, "www": true, "docs": true, "account-locator": true, "account": true, "example": true},
 	},
 	{
 		regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-]|%2f)([a-z0-9][a-z0-9-]*)(?:\.eu)?\.pagerduty\.com`),
-		map[string]bool{"api": true, "events": true, "app": true, "www": true, "identity": true, "support": true, "developer": true, "community": true, "status": true, "eu": true},
+		map[string]bool{"api": true, "events": true, "app": true, "www": true, "identity": true, "support": true, "developer": true, "community": true, "status": true, "eu": true, "subdomain": true, "your-subdomain": true, "example": true},
 	},
 }
 
