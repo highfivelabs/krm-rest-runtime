@@ -1287,7 +1287,6 @@ def build(cfg, base):
     actions_used = set()
     then_used = set()
     create_only_used = set()
-    immutable_used = set()
     compare_used = set()
     settle, settle_used = ov.get("settle") or {}, set()
     keep_slashes_used = set()
@@ -2108,13 +2107,6 @@ def build(cfg, base):
                                "the API cannot update it. Off by default: a change is then reported as drift and nothing is sent. "
                                f"A change to {', '.join(desc['replace'].get('identity') or ['its name'])} is never applied this way."}
         required = sorted({p["field"] for p in params if "." not in p["field"]} | set(desc.get("queryFields") or ()) | {x for x in (st.get("required") or []) if x not in wo})
-        for f in (ov.get("immutable") or {}).get(item) or ():
-            if f not in schema_props:
-                sys.exit(f"overrides.immutable: {item} has no field {f}")
-            schema_props[f] = dict(schema_props[f], **{"x-kubernetes-validations": [{
-                "rule": "self == oldSelf",
-                "message": f"{f} cannot be changed: the API never returns it, so a change would not be applied"}]})
-            immutable_used.add(item)
         spec_schema = {"type": "object", "properties": schema_props}
         # A required field may instead come from another object (fieldRefs)
         # or, if the body takes it, a Secret (secretRefs): a CEL rule each,
@@ -2167,9 +2159,6 @@ def build(cfg, base):
     unused = sorted(set(ov.get("createOnly") or {}) - create_only_used)
     if unused:
         sys.exit(f"overrides.createOnly: no generated kind updates {', '.join(unused)}")
-    unused = sorted(set(ov.get("immutable") or {}) - immutable_used)
-    if unused:
-        sys.exit(f"overrides.immutable: no generated kind is made at {', '.join(unused)}")
     for name, table, used_ in (("updateQuery", update_query, update_query_used), ("queryFields", query_fields, query_fields_used),
                                ("headers", headers_ov, headers_used), ("paramFields", param_fields_ov, param_fields_used),
                                ("outerBody", outer_body, outer_body_used), ("updateID", update_id_ov, update_id_used),
@@ -2711,6 +2700,15 @@ def sql_kinds(cfg, base, gaps, prefix, kinds, crds, live):
         desc["sql"] = q
         kinds.append(desc)
         props = {f: sql_schema(f, v) for f, v in sorted(fields.items()) if f not in outputs}
+        for f, v in fields.items():
+            if v.get("immutable"):
+                # Write-only with no alter: a change would be silently
+                # dropped, so the API server refuses it.
+                if f not in wo or f in (q.get("alter") or {}):
+                    sys.exit(f"{where}: {f}: immutable is for a write-only field with no alter")
+                props[f] = dict(props[f], **{"x-kubernetes-validations": [{
+                    "rule": "self == oldSelf",
+                    "message": f"{f} cannot be changed: Snowflake never returns it, so a change would not be applied"}]})
         props["connectionRef"] = {"type": "object", "description": f"The {cfg['connectionKind']} to use; default \"default\" in the same namespace.",
                                   "properties": {"name": {"type": "string"}}}
         props["secretRefs"] = {"type": "object", "description": "Fill fields from Secrets: {<field>: {name, key}}. Use for tokens, passwords and secret values.",

@@ -29,8 +29,8 @@ in the pull requests (#1 to #34).
   host under `pagerduty.com` and `snowflakecomputing.com`, account and
   organization names, organization IDs, Snowflake's external IDs and AWS IAM user ARNs.
 
-- `overrides.immutable` (krmgen): spec fields the CRD refuses to change, for
-  write-only fields of a kind with no update.
+- `immutable: true` on a SQL field (krmgen): the CRD refuses a change, for a
+  write-only field with no `alter`.
 
 ### Fixed
 
