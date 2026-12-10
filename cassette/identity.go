@@ -9,7 +9,8 @@ package cassette
 // secret rules (redact.go) leave them: they are words, not credentials, and
 // a value that is plain words is kept and compared. A run says which they
 // are (live.yaml's redactVars, redactFields, redactSubdomains, and any var
-// saved from a person's login); each one found is redacted wherever it is,
+// saved from a person's login), and some are known without being named (a
+// vendor account's host, external ID and IAM user, below). Each one found is redacted wherever it is,
 // in every cassette, log line and record of the run, as a secret redacted
 // whole is (Known).
 
@@ -55,10 +56,73 @@ type identityRules struct {
 	hosts        []*regexp.Regexp
 }
 
-func (id Identities) rules() *identityRules {
-	if len(id.RedactVars)+len(id.RedactFields)+len(id.RedactSubdomains) == 0 {
-		return nil
+// accountFields name the test account in any vendor's answers, whether or
+// not redactFields lists them. Matched as normName writes them (lower case,
+// without _ and -), as a suffix: storage_aws_external_id, apiAwsIamUserArn.
+var accountFields = []string{"accountlocator", "accountname", "organizationname", "awsexternalid", "awsiamuserarn"}
+
+// accountHosts are domains whose first label is the account's own
+// (<account>.pagerduty.com, <org>-<account>.snowflakecomputing.com, also
+// with a region between), and the labels there that are the vendor's.
+var accountHosts = []struct {
+	re     *regexp.Regexp
+	public map[string]bool
+}{
+	{
+		regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-]|%2f)([a-z0-9][a-z0-9_-]*)(?:\.[a-z0-9-]+)*\.snowflakecomputing\.com`),
+		map[string]bool{"app": true, "registry": true, "www": true, "docs": true},
+	},
+	{
+		regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-]|%2f)([a-z0-9][a-z0-9-]*)(?:\.eu)?\.pagerduty\.com`),
+		map[string]bool{"api": true, "events": true, "app": true, "www": true, "identity": true, "support": true, "developer": true, "community": true, "status": true, "eu": true},
+	},
+}
+
+var (
+	// snowflakeExternalID is the external ID Snowflake makes for an
+	// account's integrations.
+	snowflakeExternalID = regexp.MustCompile(`[A-Za-z0-9]+_SFCRole=\d+_[A-Za-z0-9+/]+=*`)
+	// iamUserARN is an AWS IAM user's ARN, which a vendor answers with the
+	// user it acts as: the AWS account is the vendor's for this account.
+	iamUserARN = regexp.MustCompile(`arn:aws[a-z-]*:iam::(\d{12}):user/[A-Za-z0-9+=,.@_/-]+`)
+	// sampleAWSAccounts are the account numbers documentation uses.
+	sampleAWSAccounts = map[string]bool{"000000000000": true, "123456789012": true}
+)
+
+// findShapes adds to out what in t names the account by its shape or host.
+func findShapes(t string, out map[string]bool) {
+	for _, m := range snowflakeExternalID.FindAllString(t, -1) {
+		out[m] = true
 	}
+	for _, m := range iamUserARN.FindAllStringSubmatch(t, -1) {
+		if !sampleAWSAccounts[m[1]] {
+			out[m[0]], out[m[1]] = true, true
+		}
+	}
+	for _, h := range accountHosts {
+		for _, m := range h.re.FindAllStringSubmatch(t, -1) {
+			if h.public[strings.ToLower(m[1])] {
+				continue
+			}
+			// A host is any case; the API's own answers use either
+			// (Snowflake's locator is upper case in a query's result).
+			out[m[1]], out[strings.ToLower(m[1])], out[strings.ToUpper(m[1])] = true, true, true
+		}
+	}
+}
+
+// accountField says whether a field of this name holds an account's name.
+func accountField(name string) bool {
+	n := normName(name)
+	for _, f := range accountFields {
+		if strings.HasSuffix(n, f) {
+			return true
+		}
+	}
+	return false
+}
+
+func (id Identities) rules() *identityRules {
 	r := &identityRules{vars: map[string]bool{}, fields: map[string]bool{}}
 	for _, v := range id.RedactVars {
 		r.vars[v] = true
@@ -93,10 +157,11 @@ func (r *identityRules) find(c *Cassette, out map[string]bool) {
 	texts := []string{c.Target}
 	for _, in := range c.Interactions {
 		texts = append(texts, in.Path, in.Body, in.Response, in.Link)
-		if len(r.fields) > 0 {
-			fieldValues(in.Body, r.fields, out)
-			fieldValues(in.Response, r.fields, out)
-		}
+		fieldValues(in.Body, r.fields, out)
+		fieldValues(in.Response, r.fields, out)
+	}
+	for _, t := range texts {
+		findShapes(t, out)
 	}
 	for _, re := range r.hosts {
 		for _, t := range texts {
@@ -126,7 +191,7 @@ func fieldValues(text string, fields map[string]bool, out map[string]bool) {
 		case map[string]any:
 			for k, e := range x {
 				if s, ok := e.(string); ok {
-					if fields[k] {
+					if fields[k] || accountField(k) {
 						out[s] = true
 					} else {
 						fieldValues(s, fields, out)

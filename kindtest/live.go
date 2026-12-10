@@ -182,6 +182,13 @@ type LiveKind struct {
 	Stays string `json:"stays,omitempty"`
 	// DeleteWait is how long a delete may take to show (default 60s).
 	DeleteWait string `json:"deleteWait,omitempty"`
+	// Lag is how long the API takes to answer a write: each create, update
+	// and drift write is followed by that wait before the next read
+	// (Datadog's service catalog answers the old entity for a few seconds).
+	Lag string `json:"lag,omitempty"`
+	// DriftOmit lists fields (dotted) a read answers and a write refuses,
+	// left out of a driftFull write.
+	DriftOmit []string `json:"driftOmit,omitempty"`
 	// BusyWait is how long the update and drift steps retry while the API
 	// answers 409 because the resource is still being made (a Confluent
 	// Flink compute pool refuses an update until it is provisioned).
@@ -294,6 +301,14 @@ func ValidLiveConfig(t *testing.T, typesYAML, liveYAML []byte) {
 			t.Errorf("live.yaml lists %s %s, which types.yaml does not have", lk.Kind, lk.Group)
 		} else if k.IsDraft() {
 			t.Errorf("live.yaml lists %s", k.DraftReason())
+		}
+		if lk.Lag != "" {
+			if _, err := time.ParseDuration(lk.Lag); err != nil {
+				t.Errorf("live.yaml %s: lag: %v", lk.Kind, err)
+			}
+		}
+		if len(lk.DriftOmit) > 0 && !lk.DriftFull {
+			t.Errorf("live.yaml %s: driftOmit needs driftFull", lk.Kind)
 		}
 		if lk.DeleteWait != "" {
 			if _, err := time.ParseDuration(lk.DeleteWait); err != nil {

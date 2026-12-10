@@ -20,6 +20,20 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Added
+
+- `live.yaml`, per kind (HFL-1162): `lag`, the wait after each write for an
+  API that answers it late; `driftOmit`, fields a read answers and a
+  `driftFull` write must leave out.
+- Live runs redact what names the account without being told (HFL-1162): the
+  host under `pagerduty.com` and `snowflakecomputing.com`, account and
+  organization names, Snowflake's external IDs and AWS IAM user ARNs.
+
+### Fixed
+
+- The live harness reads a resource as the controller does where the read has
+  its own `envelope` (HFL-1162): an empty list is "gone".
+
 ## [0.29.0] - 2026-12-09
 
 ### Added

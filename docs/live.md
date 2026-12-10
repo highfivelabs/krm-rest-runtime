@@ -98,7 +98,14 @@ task live:secret VENDOR=okta PROJECT=<another-project>   # another project
 
 ## Running
 
+Every run against a secret needs the project it is in: set `KRM_LIVE_PROJECT`
+(or `project:` in live.yaml). Without it the run has no credentials and
+skips. At High Five Labs the project is the one the runner's identity can
+read (`offload run --identity live`, then `KRM_LIVE=1
+KRM_LIVE_PROJECT=<project> go test ...`).
+
 ```sh
+export KRM_LIVE_PROJECT=<project>
 KRM_LIVE=1 go test -tags live -run TestEveryKindLive -v .                 # every listed kind
 KRM_LIVE=1 KRM_LIVE_KINDS=IssueLabel go test -tags live -run TestEveryKindLive -v .
 KRM_LIVE=1 KRM_LIVE_SWEEP=1 go test -tags live -run TestLiveSweep -v .    # delete every leftover
@@ -347,7 +354,11 @@ more) it is an ID, written `{{id:N}}` there and everywhere else in that
 cassette (its saved var too), so a replay sends a stand-in where the
 recording sent the login and matches it exactly; elsewhere it is
 `{{redacted}}`, which a replay matches with whatever it sends. A rehearsal
-finds none: the fake's values name no one. For cassettes committed before
+finds none: the fake's values name no one. Some need no naming: the first label of a host under `pagerduty.com` or
+`snowflakecomputing.com` (and the same value wherever else it appears),
+fields ending in `account_locator`, `account_name`, `organization_name`,
+`aws_external_id` or `aws_iam_user_arn`, Snowflake's external IDs and AWS IAM
+user ARNs. For cassettes committed before
 live.yaml named them, run `cmd/rescrub` (above, "Replay").
 
 Per kind also: `before`/`after` calls, `noDrift: <reason>`, `busyWait` (how long
@@ -355,7 +366,9 @@ the update and drift steps retry a 409 from a resource still being made), `noUpd
 <reason>` (neither the update nor the drift step runs), `driftFull: true`
 (the drift step sends the whole object as read, plus the spec's fields a
 read never returns, such as a secret; for an update that replaces it), and
-`deleteWait`. Calls take `headers` (Atlas's versioned media types), `ok`
+`deleteWait`, `lag` (the wait after each create, update and drift write, for
+an API whose reads answer a write late) and `driftOmit` (with `driftFull`:
+fields, dotted, a read answers and a write refuses). Calls take `headers` (Atlas's versioned media types), `ok`
 (statuses that count as success) and `save` (response fields, `users/0/id`,
 kept as `{{var:NAME}}`). A `sweep:` entry may name `before`, a path POSTed
 with `{id}` filled before the delete (Okta's `.../lifecycle/deactivate`). Templates: `{{run}}`, `{{run_}}`, `{{name}}`,

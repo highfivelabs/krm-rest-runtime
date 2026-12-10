@@ -725,7 +725,14 @@ func (r *liveRun) one(t *testing.T, f *descriptor.File, k *descriptor.Kind, lk *
 
 	// 1. Create, then read back: nothing should differ.
 	created = true
+	// lag waits out an API that answers a write late (LiveKind.Lag).
+	lag := func() {
+		if d, err := time.ParseDuration(lk.Lag); err == nil {
+			r.sleep(d)
+		}
+	}
 	got, _ := reconcile("create")
+	lag()
 	params = paramsOf(got)
 	steps = append(steps, "create")
 	got, why := reconcile("read")
@@ -760,6 +767,7 @@ func (r *liveRun) one(t *testing.T, f *descriptor.File, k *descriptor.Kind, lk *
 			}
 			_, why = reconcile("update")
 			wantReason("update", why, "Updated")
+			lag()
 			_, why = reconcile("read after update")
 			wantReason("read after update", why, "Unchanged")
 			steps = append(steps, "update")
@@ -781,11 +789,13 @@ func (r *liveRun) one(t *testing.T, f *descriptor.File, k *descriptor.Kind, lk *
 			default:
 				// Change it behind the controller's back, the way a person in
 				// the console would, and check the controller puts it back.
-				if err := r.outOfBand(ctx, k, params, spec, field, r.template(drift, local), lk.DriftFull); err != nil {
+				if err := r.outOfBand(ctx, k, params, spec, field, r.template(drift, local), lk.DriftFull, lk.DriftOmit); err != nil {
 					failf("drift: changing %s behind the controller's back: %v", field, err)
 				}
+				lag()
 				_, why = reconcile("drift")
 				wantReason("drift (the controller should see the change and put it back)", why, "Updated")
+				lag()
 				_, why = reconcile("read after drift")
 				wantReason("read after drift", why, "Unchanged")
 				steps = append(steps, "drift")
@@ -958,6 +968,13 @@ func (r *liveRun) readObject(ctx context.Context, k *descriptor.Kind, params map
 	if err != nil {
 		return nil, err
 	}
+	if k.Read.Envelope != "" {
+		// As the controller reads it: the object elsewhere in the answer, and
+		// an empty list there is none (Datadog's datastore item).
+		if resp = reconciler.Answer(k, &k.Read, resp); resp == nil {
+			return nil, rest.ErrNotFound
+		}
+	}
 	obs := reconciler.UnwrapResponse(k, resp)
 	if k.Read.IsAbsent(obs) {
 		return nil, rest.ErrNotFound
@@ -967,7 +984,7 @@ func (r *liveRun) readObject(ctx context.Context, k *descriptor.Kind, params map
 
 // outOfBand writes field=value through the kind's update call, as a person
 // editing it in the vendor's console would.
-func (r *liveRun) outOfBand(ctx context.Context, k *descriptor.Kind, params map[string]string, spec map[string]any, field string, value any, full bool) error {
+func (r *liveRun) outOfBand(ctx context.Context, k *descriptor.Kind, params map[string]string, spec map[string]any, field string, value any, full bool, omit []string) error {
 	if k.SQL != nil {
 		return r.sqlOutOfBand(ctx, k, params, spec, field, value)
 	}
@@ -1019,6 +1036,7 @@ func (r *liveRun) outOfBand(ctx context.Context, k *descriptor.Kind, params map[
 			body[f] = v
 		}
 		body[field] = value
+		body = descriptor.WithoutFields(body, omit) // read-only fields
 	}
 	for _, p := range k.Params {
 		if p.InBody && p.In(body) == nil {
