@@ -727,7 +727,9 @@ func (r *liveRun) one(t *testing.T, f *descriptor.File, k *descriptor.Kind, lk *
 	created = true
 	// lag waits out an API that answers a write late (LiveKind.Lag).
 	lag := func() {
-		if d, err := time.ParseDuration(lk.Lag); err == nil {
+		// A replay and a rehearsal have no API to wait for, and their
+		// recordings' times stay as they were.
+		if d, err := time.ParseDuration(lk.Lag); err == nil && r.vclock.IsZero() {
 			r.sleep(d)
 		}
 	}
