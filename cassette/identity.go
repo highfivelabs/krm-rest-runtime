@@ -59,7 +59,7 @@ type identityRules struct {
 // accountFields name the test account in any vendor's answers, whether or
 // not redactFields lists them. Matched as normName writes them (lower case,
 // without _ and -), as a suffix: storage_aws_external_id, apiAwsIamUserArn.
-var accountFields = []string{"accountlocator", "accountname", "organizationname", "awsexternalid", "awsiamuserarn"}
+var accountFields = []string{"accountlocator", "accountname", "organizationname", "orgid", "awsexternalid", "awsiamuserarn"}
 
 // accountHosts are domains whose first label is the account's own
 // (<account>.pagerduty.com, <org>-<account>.snowflakecomputing.com, also

@@ -390,6 +390,15 @@ func redactValue(v any, keep *keeper) bool {
 	walk = func(v any, under bool, parent string, inherited bool) {
 		switch x := v.(type) {
 		case map[string]any:
+			// An organization's numeric ID names the account (Datadog's
+			// org_id). It stays a number, which a replay's typed status
+			// needs, so it is zeroed rather than replaced by a placeholder.
+			// Short ones are samples.
+			for k, e := range x {
+				if n, ok := e.(json.Number); ok && strings.HasSuffix(normName(k), "orgid") && len(n) >= minScrub {
+					x[k], changed = json.Number("0"), true
+				}
+			}
 			person := inherited || isPerson(x)
 			// A person's login or handle names them in the object's other
 			// strings too (GitHub's html_url: .../users/<login>).

@@ -357,7 +357,8 @@ recording sent the login and matches it exactly; elsewhere it is
 finds none: the fake's values name no one. Some need no naming: the first label of a host under `pagerduty.com` or
 `snowflakecomputing.com` (and the same value wherever else it appears),
 fields ending in `account_locator`, `account_name`, `organization_name`,
-`aws_external_id` or `aws_iam_user_arn`, Snowflake's external IDs and AWS IAM
+`aws_external_id`, `aws_iam_user_arn` or `org_id` (a numeric
+`org_id` is written as 0), Snowflake's external IDs and AWS IAM
 user ARNs. For cassettes committed before
 live.yaml named them, run `cmd/rescrub` (above, "Replay").
 

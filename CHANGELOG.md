@@ -27,7 +27,7 @@ in the pull requests (#1 to #34).
   `driftFull` write must leave out.
 - Live runs redact what names the account without being told (HFL-1162): the
   host under `pagerduty.com` and `snowflakecomputing.com`, account and
-  organization names, Snowflake's external IDs and AWS IAM user ARNs.
+  organization names, organization IDs, Snowflake's external IDs and AWS IAM user ARNs.
 
 ### Fixed
 
