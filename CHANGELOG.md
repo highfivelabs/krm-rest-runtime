@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-09
+
 ### Added
 
 - `live.yaml`, per kind (HFL-1162): `lag`, the wait after each write for an
