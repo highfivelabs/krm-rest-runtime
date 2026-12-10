@@ -14,7 +14,7 @@ class FactsOnly(unittest.TestCase):
     def test_spec_text_is_dropped_and_a_field_of_that_name_stays(self):
         doc = {"paths": {"/a": {"get": {"summary": "S", "description": "D"}}},
                "components": {"schemas": {"A": {"type": "object", "description": "D", "properties": {
-                   "description": {"type": "string", "description": "D", "example": "Their words"}, "summary": {"type": "string"}}}}}}
+                   "description": {"type": "string", "description": "D"}, "summary": {"type": "string"}}}}}}
         got = krmgen.strip_prose(doc)
         self.assertEqual(got["paths"]["/a"]["get"], {})
         self.assertEqual(got["components"]["schemas"]["A"], {"type": "object", "properties": {

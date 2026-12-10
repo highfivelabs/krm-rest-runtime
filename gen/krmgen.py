@@ -60,10 +60,6 @@ def strip_prose(doc):
             for k in factsonly.PROSE:
                 if isinstance(x.get(k), str):
                     del x[k]
-            # An example that is a sentence is the vendor's words too, and a
-            # sample or a fake answer would repeat it.
-            if isinstance(x.get("example"), str) and len(x["example"].split()) > 1:
-                del x["example"]
             stack.extend(x.values())
         elif isinstance(x, list):
             stack.extend(x)
