@@ -147,6 +147,9 @@ func (r *replacer) Scrub(text string) string {
 			if wordByte(f[0]) && at > 0 && wordByte(text[at-1]) || wordByte(f[len(f)-1]) && end < len(text) && wordByte(text[end]) {
 				continue // part of a longer word or number
 			}
+			if open := strings.LastIndex(text[:at], "{{"); open >= 0 && !strings.Contains(text[open:at], "}}") {
+				continue // inside a placeholder ({{cred:subdomain}})
+			}
 			b.WriteString(text[last:at])
 			b.WriteString(Redacted)
 			last, from = end, end

@@ -2700,6 +2700,15 @@ def sql_kinds(cfg, base, gaps, prefix, kinds, crds, live):
         desc["sql"] = q
         kinds.append(desc)
         props = {f: sql_schema(f, v) for f, v in sorted(fields.items()) if f not in outputs}
+        for f, v in fields.items():
+            if v.get("immutable"):
+                # Write-only with no alter: a change would be silently
+                # dropped, so the API server refuses it.
+                if f not in wo or f in (q.get("alter") or {}):
+                    sys.exit(f"{where}: {f}: immutable is for a write-only field with no alter")
+                props[f] = dict(props[f], **{"x-kubernetes-validations": [{
+                    "rule": "self == oldSelf",
+                    "message": f"{f} cannot be changed: Snowflake never returns it, so a change would not be applied"}]})
         props["connectionRef"] = {"type": "object", "description": f"The {cfg['connectionKind']} to use; default \"default\" in the same namespace.",
                                   "properties": {"name": {"type": "string"}}}
         props["secretRefs"] = {"type": "object", "description": "Fill fields from Secrets: {<field>: {name, key}}. Use for tokens, passwords and secret values.",
