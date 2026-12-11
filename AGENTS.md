@@ -39,6 +39,9 @@ The essentials, in case you can't read it:
 - Open pull requests as drafts. Mark one ready only when it's finished and
   green, and put it back in draft before pushing to it again. Ready is how
   you ask a person to look; never leave a PR in draft for someone's review.
+- Never put `[skip ci]` in a commit on a repository with required status
+  checks: the check never reports and the pull request can't merge. CI
+  skips what it can with its own path filter (HFL-1218).
 - A tab closes when its session has nothing to do. Finished: `coord
   release -complete`. Waiting only on a person: put the question on the
   Linear issue, then `coord handoff -reason blocked_on_human`. Either way,
@@ -53,6 +56,15 @@ The essentials, in case you can't read it:
   requests or files.
 - The Spectacle method doesn't apply here. The kinds are generated and held
   in place by this repository's own checks.
+- Push back with evidence; don't defer (HFL-1172). Agreement comes from
+  evidence, never from who said it. When a person disagrees, check again
+  before you reply: if the evidence still supports you, say so and show it.
+  Change position only for a new fact or a better argument, and say which.
+  Never take back a correct claim to keep things smooth. Settle questions
+  with a test, a measurement or primary sources, and mark guesses as
+  guesses. Raise a concern when a decision looks wrong. The person decides:
+  carry the decision out and record the disagreement in the decision's
+  alternatives.
 - Repos record decisions, never quotes (HFL-1137). In specs, asks files,
   decision and changelog entries, sprint notes, docs, commit messages and
   pull request bodies, state what was decided as a plain, assertive
