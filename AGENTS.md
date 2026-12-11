@@ -65,10 +65,15 @@ The essentials, in case you can't read it:
   guesses. Raise a concern when a decision looks wrong. The person decides:
   carry the decision out and record the disagreement in the decision's
   alternatives.
-- Repos record decisions, never quotes (HFL-1137). In specs, asks files,
+- Repos record decisions, never quotes (HFL-1137). In specs, question files,
   decision and changelog entries, sprint notes, docs, commit messages and
   pull request bodies, state what was decided as a plain, assertive
   sentence; "decided by Brandon, 2026-12-09" is fine, a person's own words
   are not. State the settled meaning and lose no information. Linear and
   Notion meeting notes are exempt; a test persona in a `.feature` is fine.
+- Question files live in `questions/` (HFL-1240). A question file holds a
+  question, its options, a recommendation and the answer. "Ask" is only a
+  verb: write "question" or "request" for the noun. A repository that still
+  has an `asks/` folder keeps writing there until its rename PR; tools read
+  both. Never rename a repository's folder outside that PR.
 <!-- HFL-WORKSPACE: END -->
