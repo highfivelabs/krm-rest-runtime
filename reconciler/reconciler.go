@@ -903,6 +903,13 @@ func (r *Reconciler) write(ctx context.Context, api *rest.Client, op *descriptor
 	readPath, _ := rest.Expand(r.Kind.Read.Path, params)
 	resp, err = r.readRecheck(ctx, api, readPath, params)
 	if err != nil {
+		if op.ReadAfter {
+			// The update already succeeded. Keep the last observation
+			// and record the applied hash so a failed refresh does not
+			// repeat a write such as publishing a new version.
+			log.FromContext(ctx).Error(err, "Reading resource after a successful update")
+			return cur, action, nil
+		}
 		return nil, "", fmt.Errorf("read after %s: %w", action, err)
 	}
 	return r.unwrap(resp), action, nil
