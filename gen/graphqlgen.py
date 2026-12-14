@@ -113,6 +113,9 @@ More kind keys for these:
                                             # done
     multipart: [avatar]                     # a multipart/form-data body;
                                             # these fields are file uploads
+    multipart: {directories: {files: "files[]"}}
+                                            # a list of file objects with relative
+                                            # names, under a repeated form key
     params: {source: {field: attributes.source}}
                                             # a body field (dotted) fills the
                                             # placeholder: no spec field
@@ -173,7 +176,7 @@ def template_names(t):
     return []
 
 
-REST_KEYS = {"method", "path", "find", "query", "headers", "body", "ok", "bareBody", "envelope", "bodyArray", "absent", "carry", "outer", "sendBody", "request", "whole", "merge", "then", "goneIf", "await"}
+REST_KEYS = {"method", "path", "find", "query", "headers", "body", "ok", "bareBody", "envelope", "bodyArray", "absent", "carry", "outer", "sendBody", "request", "whole", "merge", "then", "goneIf", "await", "readAfter"}
 
 
 def then_call(src, where):
@@ -258,6 +261,10 @@ def rest_operation(fn, name, src, params, fields, id_param, placeholders, linked
         if name != "update":
             sys.exit(f"{where}: merge is for an update")
         out["merge"] = True
+    if src.get("readAfter"):
+        if name != "update":
+            sys.exit(f"{where}: readAfter is for an update")
+        out["readAfter"] = True
     if src.get("then"):
         # A call that follows the update (descriptor Then).
         if name != "update":
@@ -655,10 +662,24 @@ def build_kinds(cfg, base, gaps, ctx):
                                        + ", ".join("%s: %s %s" % (v, c["method"], c["path"]) for v, c in sorted(calls.items())) + ")"
                                        + (f"; deleting the object sets {st['delete']}." if st.get("delete") else ". Unset: left as it is.")}
         if src.get("multipart"):
-            bad = [f for f in src["multipart"] if f not in fields]
+            config = src["multipart"]
+            if isinstance(config, list):
+                config = {"files": config}
+            if not isinstance(config, dict) or set(config) - {"files", "directories", "calls"}:
+                sys.exit(f"{fn}: multipart: expected file fields or a mapping of files, directories and calls")
+            files = config.get("files", [])
+            directories = config.get("directories", {})
+            if not isinstance(files, list) or not isinstance(directories, dict):
+                sys.exit(f"{fn}: multipart: files must be a list and directories must map fields to part names")
+            bad = [f for f in [*files, *directories] if f not in fields]
             if bad or gql_ops:
                 sys.exit(f"{fn}: multipart: file fields of a REST kind ({', '.join(bad) or 'not with GraphQL'})")
-            desc["multipart"] = {"files": list(src["multipart"])}
+            for field, part in directories.items():
+                if fields[field].get("type") != "array":
+                    sys.exit(f"{fn}: multipart.directories: {field} must be an array")
+                if not isinstance(part, str) or not part or (part != field and part in fields):
+                    sys.exit(f"{fn}: multipart.directories: {field} needs its own part name")
+            desc["multipart"] = config
         for key in ("writeOnly", "createOnly"):
             vals = src.get(key) or []
             bad = [f for f in vals if f.split(".")[0] not in fields]

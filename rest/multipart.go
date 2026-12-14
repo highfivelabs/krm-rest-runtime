@@ -8,10 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"mime/multipart"
 	"net/textproto"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // EncodeMultipart encodes fields as multipart/form-data, returning the
@@ -20,6 +22,10 @@ import (
 // contentType}) or a slice of them; other object/array fields are encoded as
 // application/json parts, and scalars as plain form fields.
 func EncodeMultipart(fields map[string]any, fileFields []string) (string, []byte, error) {
+	return encodeMultipart(fields, fileFields, nil)
+}
+
+func encodeMultipart(fields map[string]any, fileFields []string, directories map[string]string) (string, []byte, error) {
 	isFile := make(map[string]bool, len(fileFields))
 	for _, f := range fileFields {
 		isFile[f] = true
@@ -34,6 +40,17 @@ func EncodeMultipart(fields map[string]any, fileFields []string) (string, []byte
 	mw := multipart.NewWriter(&buf)
 	for _, k := range keys {
 		v := fields[k]
+		if part, ok := directories[k]; ok && v != nil {
+			if part != k {
+				if _, exists := fields[part]; exists {
+					return "", nil, fmt.Errorf("multipart directory %s: part %q is also a body field", k, part)
+				}
+			}
+			if err := writeDirectory(mw, part, v); err != nil {
+				return "", nil, fmt.Errorf("multipart directory %s: %w", k, err)
+			}
+			continue
+		}
 		if v == nil {
 			continue
 		}
@@ -58,6 +75,32 @@ func EncodeMultipart(fields map[string]any, fileFields []string) (string, []byte
 		return "", nil, err
 	}
 	return mw.FormDataContentType(), buf.Bytes(), nil
+}
+
+func writeDirectory(mw *multipart.Writer, part string, value any) error {
+	files, ok := value.([]any)
+	if !ok || len(files) == 0 {
+		return fmt.Errorf("expected a non-empty list of file objects")
+	}
+	seen := make(map[string]bool, len(files))
+	for i, item := range files {
+		file, ok := item.(map[string]any)
+		if !ok {
+			return fmt.Errorf("file %d: expected a file object", i)
+		}
+		name, _ := file["name"].(string)
+		if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") || strings.ContainsFunc(name, unicode.IsControl) {
+			return fmt.Errorf("file %d: name must be a relative slash-separated path", i)
+		}
+		if seen[name] {
+			return fmt.Errorf("file %d: duplicate path %q", i, name)
+		}
+		seen[name] = true
+		if err := writeOneFilePart(mw, part, file); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func writeFileParts(mw *multipart.Writer, field string, v any) error {
@@ -88,6 +131,9 @@ func writeOneFilePart(mw *multipart.Writer, field string, file map[string]any) e
 	ct, _ := file["contentType"].(string)
 	if ct == "" {
 		ct = "application/octet-stream"
+	}
+	if strings.ContainsAny(field+name+ct, "\r\n\x00") {
+		return fmt.Errorf("multipart file part contains an invalid header value")
 	}
 	var data []byte
 	if b64, _ := file["contentBase64"].(string); b64 != "" {

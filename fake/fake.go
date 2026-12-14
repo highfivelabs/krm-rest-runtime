@@ -418,6 +418,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			http.Error(w, `{"message":"bad multipart"}`, http.StatusBadRequest)
 			return
 		}
+	} else if rt.op != nil && k.MultipartOn(rt.op) && len(k.Multipart.Directories) > 0 && (rt.op == k.Create || rt.op == k.Update) {
+		http.Error(w, `{"message":"expected multipart directory upload"}`, http.StatusBadRequest)
+		return
 	} else if req.Body != nil {
 		data, _ := io.ReadAll(req.Body)
 		if len(data) > 0 {
@@ -1443,6 +1446,12 @@ func decodeMultipart(req *http.Request, ct string, k *descriptor.Kind) (map[stri
 		return nil, err
 	}
 	mr := multipart.NewReader(req.Body, params["boundary"])
+	directories := map[string]string{}
+	if k.Multipart != nil {
+		for field, part := range k.Multipart.Directories {
+			directories[part] = field
+		}
+	}
 	body := map[string]any{}
 	for {
 		part, err := mr.NextPart()
@@ -1467,6 +1476,20 @@ func decodeMultipart(req *http.Request, ct string, k *descriptor.Kind) (map[stri
 		}
 		name := part.FormName()
 		filename := part.FileName()
+		directory, isDirectory := directories[name]
+		if isDirectory {
+			// Part.FileName returns only the basename. Directory uploads
+			// put the complete relative path in Content-Disposition.
+			_, disposition, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+			if err != nil || disposition["filename"] == "" {
+				return nil, errors.New("missing multipart directory filename")
+			}
+			name, filename = directory, disposition["filename"]
+		} else if k.Multipart != nil && len(k.Multipart.Directories) != 0 {
+			if _, isDirectoryField := k.Multipart.Directories[name]; isDirectoryField {
+				return nil, errors.New("unexpected multipart directory part name")
+			}
+		}
 		partCT := part.Header.Get("Content-Type")
 		if filename != "" || k.Multipart.IsFile(name) {
 			f := map[string]any{"name": filename, "contentType": partCT}
@@ -1475,7 +1498,7 @@ func decodeMultipart(req *http.Request, ct string, k *descriptor.Kind) (map[stri
 			} else {
 				f["contentBase64"] = base64.StdEncoding.EncodeToString(data)
 			}
-			if _, isSingle := k.Sample[name].(map[string]any); isSingle {
+			if _, isSingle := k.Sample[name].(map[string]any); isSingle && !isDirectory {
 				body[name] = f
 			} else {
 				arr, _ := body[name].([]any)
