@@ -304,6 +304,9 @@ type Op struct {
 	// Then, on an update: a call made once the update has answered, which
 	// needs what it (and a list) answered (Then).
 	Then *Then `json:"then,omitempty"`
+	// ReadAfter uses the read operation to observe an update that answers
+	// with a different object, such as a newly uploaded version.
+	ReadAfter bool `json:"readAfter,omitempty"`
 	// When, on an action's call: the call is made only where the resource,
 	// as read just before, has these values (dotted fields, compared as
 	// text ignoring case): DigitalOcean powers a droplet off for a resize
@@ -1118,6 +1121,9 @@ func (k *Kind) validate() error {
 		return fmt.Errorf("delete sends the spec (sendBody) or a fixed body, not both")
 	}
 	for _, op := range k.ops() {
+		if op.ReadAfter && op != k.Update {
+			return fmt.Errorf("readAfter is for the update call")
+		}
 		if op.BodyEnvelope != "" && (k.Shape != Assoc || op != k.Delete) {
 			return fmt.Errorf("%s %s: bodyEnvelope on a call is for an assoc's delete", op.Method, op.Path)
 		}
@@ -1132,6 +1138,9 @@ func (k *Kind) validate() error {
 		}
 	}
 	if k.Multipart != nil {
+		if err := k.Multipart.validateDirectories(); err != nil {
+			return err
+		}
 		for _, c := range k.Multipart.Calls {
 			if (c != "create" || k.Create == nil) && (c != "update" || k.Update == nil) {
 				return fmt.Errorf("multipart.calls: %q is not a call of the kind (create, update)", c)
@@ -1606,10 +1615,29 @@ type Multipart struct {
 	// Files lists the top-level body fields that hold uploaded file(s)
 	// ({name, content, contentBase64, contentType}, or a slice of them).
 	Files []string `json:"files,omitempty"`
+	// Directories maps a body field holding a list of files to the repeated
+	// form part name. Each file's name is its relative path on the wire.
+	Directories map[string]string `json:"directories,omitempty"`
 	// Calls are the calls whose bodies are multipart ("create",
 	// "update"); the others send JSON. Empty: both (Grafana k6 makes a
 	// load test with a multipart upload and changes it with a JSON PATCH).
 	Calls []string `json:"calls,omitempty"`
+}
+
+func (m *Multipart) validateDirectories() error {
+	parts := map[string]bool{}
+	for field, part := range m.Directories {
+		switch {
+		case field == "" || part == "":
+			return fmt.Errorf("multipart.directories: field and part name are required")
+		case m.IsFile(field):
+			return fmt.Errorf("multipart.directories: %q is already in multipart.files", field)
+		case m.IsFile(part) || parts[part]:
+			return fmt.Errorf("multipart.directories: part name %q is already used", part)
+		}
+		parts[part] = true
+	}
+	return nil
 }
 
 // MultipartOn reports whether op's request body is multipart/form-data.

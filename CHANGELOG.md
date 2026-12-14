@@ -20,6 +20,16 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-13
+
+### Added
+
+- Multipart directory uploads (BND-177). A descriptor maps a list of files
+  to a repeated form part name and sends each file with its relative path.
+  The fake decodes the same names and paths.
+- `update.readAfter` refreshes the resource after a write that answers
+  with a different object, such as a new version (BND-177).
+
 ## [0.31.0] - 2026-12-10
 
 ### Added

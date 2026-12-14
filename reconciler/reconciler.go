@@ -895,7 +895,7 @@ func (r *Reconciler) write(ctx context.Context, api *rest.Client, op *descriptor
 		}
 		resp = nil // the update's answer is from before it: read the object
 	}
-	if obs := r.unwrap(Answer(r.Kind, op, resp)); len(obs) > 0 && r.Kind.Order == nil && r.Kind.Read.Raw == "" && (op.GraphQL == nil || r.Kind.Read.GraphQL != nil) {
+	if obs := r.unwrap(Answer(r.Kind, op, resp)); len(obs) > 0 && !op.ReadAfter && r.Kind.Order == nil && r.Kind.Read.Raw == "" && (op.GraphQL == nil || r.Kind.Read.GraphQL != nil) {
 		return obs, action, nil
 	}
 	// No answer, or a GraphQL one of a kind read over REST (a mixed
@@ -1362,7 +1362,7 @@ func (r *Reconciler) unwrap(resp any) map[string]any {
 // one-element array for BodyArray, and wrapping in BodyEnvelope if set.
 func WrapBody(k *descriptor.Kind, body map[string]any) any {
 	if k.Multipart != nil {
-		return &rest.MultipartBody{Fields: body, Files: k.Multipart.Files}
+		return &rest.MultipartBody{Fields: body, Files: k.Multipart.Files, Directories: k.Multipart.Directories}
 	}
 	if k.Order != nil {
 		return k.Order.Request(body)

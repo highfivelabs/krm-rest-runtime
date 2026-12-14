@@ -55,6 +55,22 @@ kinds:
       name: cert.pem
       contentType: application/x-pem-file
       content: "CERT"
+- kind: DirectoryUpload
+  group: uploads.example.hfl.dev
+  version: v1alpha1
+  plural: directoryuploads
+  shape: crud
+  multipart: {directories: {files: "files[]"}}
+  create: {method: POST, path: "/uploads"}
+  read: {method: GET, path: "/uploads/{id}"}
+  update: {method: POST, path: "/uploads/{id}/versions"}
+  delete: {method: DELETE, path: "/uploads/{id}"}
+  id: {param: id, from: id}
+  writeOnly: [files]
+  sample:
+    files:
+    - {name: upload/main.txt, content: hello}
+    - {name: upload/nested/data.bin, contentBase64: "/wAB"}
 - kind: RepositoryFile
   group: repository.example.hfl.dev
   version: v1alpha1

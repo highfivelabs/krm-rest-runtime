@@ -156,8 +156,9 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (any, er
 
 // MultipartBody is a request body encoded as multipart/form-data.
 type MultipartBody struct {
-	Fields map[string]any
-	Files  []string
+	Fields      map[string]any
+	Files       []string
+	Directories map[string]string
 }
 
 // DoWith is Do with extra headers, set after the vendor's.
@@ -246,7 +247,7 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 	var rd io.Reader
 	var contentType string
 	if mp, ok := body.(*MultipartBody); ok {
-		ct, b, err := EncodeMultipart(mp.Fields, mp.Files)
+		ct, b, err := encodeMultipart(mp.Fields, mp.Files, mp.Directories)
 		if err != nil {
 			return nil, nil, err
 		}

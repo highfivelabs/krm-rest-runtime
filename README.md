@@ -322,12 +322,18 @@ Beyond the shape, a descriptor can say:
   fields holding `{name, content, contentBase64, contentType}` objects);
   `calls: [create]` makes only those calls multipart, the others JSON
   (Grafana k6 uploads a load test and changes it with a JSON PATCH).
+  `directories: {files: "files[]"}` sends each entry in the spec's
+  `files` list as a `files[]` part. Each file's `name` is its relative
+  slash-separated path, including any directories. The controller reads
+  the bytes from `content` or `contentBase64` in the spec.
 - `envelope` on a call: where that call's answer holds the object, instead
   of the kind's `envelope`; a number in the path indexes an array
   (Cloudflare's bulk create answers `{"result": [{...}]}`: `result/0`; a
   Cloudforce One asset is read as a one-element list). `bodyArray` on a
   call: that call alone sends the object as a one-element array (the bulk
   create's `[{...}]`, where the PATCH takes the object).
+- `update.readAfter` reads the resource after an update whose response
+  represents a different object, such as a newly uploaded version.
 - `read.raw`: the read answers not JSON but the named field's value, as it
   is (Workers KV answers a key's value as its bytes). A write's answer is
   then not taken for the object: it is read back.
@@ -573,7 +579,9 @@ Group kind's own path (`PUT /groups/{id}`, cleared by the same call with
 OpenAPI leaves out (GitHub's EMU group mappings). A param's `placeholder`
 names it in paths where that differs from its field (`group_id` fills
 `{id}`); `inBody: true` sends it in the body too; `multipart: [avatar]`
-sends a multipart body with those file fields. A param's `field` names a
+sends a multipart body with those file fields.
+`multipart: {directories: {files: "files[]"}}` names an array field that
+holds a directory upload, with its wire part name. A param's `field` names a
 body field (dotted: `attributes.source`) that fills a placeholder or a
 template, with no spec field of its own. Beside them a file may give the
 kind's `envelope`, `bodyEnvelope`, `bodyArray`, `compareReturnedOnly`,

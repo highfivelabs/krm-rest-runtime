@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -99,5 +100,69 @@ func TestEncodeMultipartAndDoWith(t *testing.T) {
 	getResp, err := c.DoWith(context.Background(), http.MethodGet, "/scripts/s1", nil, nil)
 	if err != nil || getResp != nil {
 		t.Errorf("GET non-json = (%v, %v), want (nil, nil)", getResp, err)
+	}
+}
+
+func TestMultipartDirectory(t *testing.T) {
+	body := &MultipartBody{
+		Directories: map[string]string{"files": "files[]"},
+		Fields: map[string]any{"files": []any{
+			map[string]any{"name": "example/SKILL.md", "content": "instructions"},
+			map[string]any{"name": "example/references/data.bin", "contentBase64": "/wAB"},
+		}},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reader, err := r.MultipartReader()
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for i, want := range []struct{ name, content string }{
+			{"example/SKILL.md", "instructions"},
+			{"example/references/data.bin", "\xff\x00\x01"},
+		} {
+			part, err := reader.NextPart()
+			if err != nil {
+				t.Errorf("part %d: %v", i, err)
+				return
+			}
+			_, disposition, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+			content, readErr := io.ReadAll(part)
+			if err != nil || readErr != nil || part.FormName() != "files[]" ||
+				disposition["filename"] != want.name || string(content) != want.content {
+				t.Errorf("part %d: %v, %q (%v, %v)", i, disposition, content, err, readErr)
+			}
+		}
+		if _, err := reader.NextPart(); err != io.EOF {
+			t.Errorf("after the two files: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	client := New(&Vendor{Name: "example"}, srv.URL, nil)
+	if _, err := client.Do(context.Background(), http.MethodPost, "/uploads", body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMultipartRejectsInvalidDirectory(t *testing.T) {
+	dir := map[string]string{"files": "files[]"}
+	file := func(name string) map[string]any { return map[string]any{"name": name, "content": "data"} }
+	for name, value := range map[string]any{
+		"empty":         []any{},
+		"single object": file("example/SKILL.md"),
+		"duplicate":     []any{file("example/SKILL.md"), file("example/SKILL.md")},
+		"absolute":      []any{file("/example/SKILL.md")},
+		"parent":        []any{file("example/../SKILL.md")},
+		"windows":       []any{file("C:\\example\\SKILL.md")},
+		"newline":       []any{file("example/one\r\ntwo")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := encodeMultipart(map[string]any{"files": value}, nil, dir)
+			if err == nil || !strings.Contains(err.Error(), "files") {
+				t.Fatalf("invalid directory: %v", err)
+			}
+		})
 	}
 }
