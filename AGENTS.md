@@ -76,4 +76,11 @@ The essentials, in case you can't read it:
   verb: write "question" or "request" for the noun. A repository that still
   has an `asks/` folder keeps writing there until its rename PR; tools read
   both. Never rename a repository's folder outside that PR.
+- Branches plan, main deploys (decided by Brandon, 2026-12-14, HFL-1292).
+  Unreviewed branches and pull requests run read-only checks, dry runs and
+  plans only; they never hold write-capable credentials. Every write-capable
+  GitHub Actions secret lives in an environment whose deployment branch
+  policy allows `main` only, never as a repository or organization secret.
+  Only read-only secrets required by pull request checks (such as
+  `CLAUDE_CODE_OAUTH_TOKEN`) may sit outside a `main`-only environment.
 <!-- HFL-WORKSPACE: END -->
