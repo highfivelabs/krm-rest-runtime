@@ -47,9 +47,12 @@ The essentials, in case you can't read it:
 - A tab closes when its session has nothing to do. Finished: `coord
   release -complete`. Waiting only on a person: put the question on the
   Linear issue, then `coord handoff -reason blocked_on_human`. Either way,
-  end the final message with `READY-TO-CLOSE` on its own line, and the
-  orchestrator closes the tab and resumes the work later. Waiting on CI
-  doesn't count: see the checks through.
+  confirm the claim in `coord status`, then in a Rex tab close your own tab
+  at once (`rex window close -s "$REX_BLOCK" "$(rex whoami --json | jq -r .window_id)"`). Outside Rex, or if the check
+  fails, end the final message with `READY-TO-CLOSE` on its own line, and
+  the orchestrator closes it. Put anything asked of you in a file, PR or
+  Linear first, never only on screen. Waiting on CI doesn't count: see the
+  checks through.
 - Get a draft to ready within about 3 hours, and don't abandon it. If it has
   to stay in draft longer, post a PR comment saying what it waits on and
   when it should be ready.
