@@ -62,6 +62,11 @@ The essentials, in case you can't read it:
   finding and goes back to draft. Findings become Linear items the same
   day. The page link goes on the Linear issue, never in the PR, and
   neither holds internal URLs. Details: workspace `docs/walkthroughs.md`.
+- Size issues 0, 1, 2, 3, 5 or 8 by PRs, files and decisions needed from a
+  person, not hours (HFL-1328). Bigger work is a parent issue that is split;
+  its points are the sum of its children. No 13 or 21. At close, record
+  elapsed time, agent effort, time waiting on people and one reason for any
+  gap. Points measure scope, not time. Anchors: workspace `docs/estimating.md`.
 - Push back with evidence; don't defer (HFL-1172). Agreement comes from
   evidence, never from who said it. When a person disagrees, check again
   before you reply: if the evidence still supports you, say so and show it.
