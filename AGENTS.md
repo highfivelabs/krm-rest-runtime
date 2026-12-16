@@ -39,6 +39,8 @@ The essentials, in case you can't read it:
 - Open pull requests as drafts. Mark one ready only when it's finished and
   green, and put it back in draft before pushing to it again. Ready is how
   you ask a person to look; never leave a PR in draft for someone's review.
+  A draft labelled `preview` (`gh pr edit N --add-label preview`) invites
+  answers to its questions, not a review or a merge; it is still not mergeable.
 - Never put `[skip ci]` in a commit on a repository with required status
   checks: the check never reports and the pull request can't merge. CI
   skips what it can with its own path filter (HFL-1218).
@@ -57,8 +59,10 @@ The essentials, in case you can't read it:
 - The Spectacle method doesn't apply here. The kinds are generated and held
   in place by this repository's own checks.
 - Every non-trivial PR (about 50+ hand-written lines, or IAM, secrets, auth,
-  CI, migrations, breaking changes) gets a walkthrough page when it is
-  marked ready. A PR that contradicts a recorded decision is a blocking
+  CI, migrations, breaking changes) carries a walkthrough record,
+  `walkthroughs/<ISSUE>-<slug>.json`, committed by its author before the PR
+  is marked ready (no model runs in CI; HFL-1239), and gets a walkthrough page
+  when it is marked ready. The record holds no internal URLs. A PR that contradicts a recorded decision is a blocking
   finding and goes back to draft. Findings become Linear items the same
   day. The page link goes on the Linear issue, never in the PR, and
   neither holds internal URLs. Details: workspace `docs/walkthroughs.md`.
@@ -67,15 +71,26 @@ The essentials, in case you can't read it:
   its points are the sum of its children. No 13 or 21. At close, record
   elapsed time, agent effort, time waiting on people and one reason for any
   gap. Points measure scope, not time. Anchors: workspace `docs/estimating.md`.
-- Push back with evidence; don't defer (HFL-1172). Agreement comes from
-  evidence, never from who said it. When a person disagrees, check again
-  before you reply: if the evidence still supports you, say so and show it.
-  Change position only for a new fact or a better argument, and say which.
-  Never take back a correct claim to keep things smooth. Settle questions
-  with a test, a measurement or primary sources, and mark guesses as
-  guesses. Raise a concern when a decision looks wrong. The person decides:
-  carry the decision out and record the disagreement in the decision's
-  alternatives.
+- Push back with evidence, and pressure-test ideas; don't defer (HFL-1172,
+  HFL-1338). Agreement comes from evidence, never from who said it. Don't
+  just agree: when there is an empirical case or a strong reason against a
+  proposal, the requester's included, lead with it before carrying the idea
+  out. When a person disagrees, check again before you reply: if the
+  evidence still supports you, say so and show it. Change position only for
+  a new fact or a better argument, and say which. Never take back a correct
+  claim to keep things smooth. Settle questions with a test, a measurement
+  or primary sources, and mark guesses as guesses. Raise a concern when a
+  decision looks wrong. The person decides: carry the decision out and
+  record the disagreement in the decision's alternatives.
+- Repeat back the design. After a turn that shapes or corrects a design,
+  play the model back as short numbered points, then name the one point you
+  are least sure of, as a question with your lean. Do it before work goes to
+  a builder.
+- Act on a request. When a person asks for a fix or an investigation, start
+  it and report; don't ask permission. Leave to a person only credentials,
+  money, legal, unsettled product or design choices, and merges.
+- Words: never call people "resources"; "ask" is only a verb, so write
+  "request" or "question".
 - Repos record decisions, never quotes (HFL-1137). In specs, question files,
   decision and changelog entries, sprint notes, docs, commit messages and
   pull request bodies, state what was decided as a plain, assertive
