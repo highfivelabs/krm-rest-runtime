@@ -20,7 +20,7 @@ required of you, and the repository it links to is private. The rules above
 are all you need.
 
 If you work at High Five Labs, the team rules also apply here: coord, Linear,
-draft pull requests and diagrams. They live in `highfivelabs/workspace`. Read
+draft pull requests, diagrams and walkthroughs. They live in `highfivelabs/workspace`. Read
 its `AGENTS.md` before you start, unless it is already in your context: it is
 `../AGENTS.md` in a local checkout under the `highfivelabs/` folder, and
 otherwise
@@ -56,6 +56,12 @@ The essentials, in case you can't read it:
   requests or files.
 - The Spectacle method doesn't apply here. The kinds are generated and held
   in place by this repository's own checks.
+- Every non-trivial PR (about 50+ hand-written lines, or IAM, secrets, auth,
+  CI, migrations, breaking changes) gets a walkthrough page when it is
+  marked ready. A PR that contradicts a recorded decision is a blocking
+  finding and goes back to draft. Findings become Linear items the same
+  day. The page link goes on the Linear issue, never in the PR, and
+  neither holds internal URLs. Details: workspace `docs/walkthroughs.md`.
 - Push back with evidence; don't defer (HFL-1172). Agreement comes from
   evidence, never from who said it. When a person disagrees, check again
   before you reply: if the evidence still supports you, say so and show it.
