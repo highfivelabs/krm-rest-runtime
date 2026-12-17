@@ -89,6 +89,14 @@ The essentials, in case you can't read it:
   play the model back as short numbered points, then name the one point you
   are least sure of, as a question with your lean. Do it before work goes to
   a builder.
+- The details serve the first principles (HFL-1376). Detailed decisions
+  must still hold when you step back to the design's primitives, and
+  object-level simplicity is a goal. Establish and agree the first
+  principles before posing detailed questions; a primer names them;
+  each recommendation says which it serves and whether it adds a concept,
+  kind or field (an addition argues against the simpler option); a question
+  born of an earlier detailed decision says so; after a batch of answers,
+  replay the whole object model and check it still reads simply.
 - Act on a request. When a person asks for a fix or an investigation, start
   it and report; don't ask permission. Leave to a person only credentials,
   money, legal, unsettled product or design choices, and merges.
