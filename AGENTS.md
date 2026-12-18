@@ -65,7 +65,7 @@ The essentials, in case you can't read it:
   CI, migrations, breaking changes) carries a walkthrough record,
   `walkthroughs/<ISSUE>-<slug>.json`, committed by its author before the PR
   is marked ready (no model runs in CI; HFL-1239), and gets a walkthrough page
-  when it is marked ready. The record holds no internal URLs. A PR that contradicts a recorded decision is a blocking
+  when it is marked ready. The record holds no internal URLs. A PR that changes a UI carries `screens` in its record: before and after screenshots and a recording of any interaction (factory `hack/walkthrough/screens.mjs`, HFL-1401). A PR that contradicts a recorded decision is a blocking
   finding and goes back to draft. Findings become Linear items the same
   day. The page link goes on the Linear issue, never in the PR, and
   neither holds internal URLs. Details: workspace `docs/walkthroughs.md`.
