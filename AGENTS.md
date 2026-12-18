@@ -61,10 +61,14 @@ The essentials, in case you can't read it:
   requests or files.
 - The Spectacle method doesn't apply here. The kinds are generated and held
   in place by this repository's own checks.
-- Every non-trivial PR (more than 200 changed lines, added plus removed, or IAM, secrets, auth,
-  CI, migrations, breaking changes) carries a walkthrough record,
-  `walkthroughs/<ISSUE>-<slug>.json`, committed by its author before the PR
-  is marked ready (no model runs in CI; HFL-1239), and gets a walkthrough page
+- A PR carries a walkthrough record, `walkthroughs/<ISSUE>-<slug>.json`,
+  committed by its author before the PR is marked ready (no model runs in
+  CI; HFL-1239), when it has an open question for a person (its record has
+  questions, the `preview` label, or a `questions/` file) or changes
+  security (IAM, secrets, auth, a deploy or apply path, or a workflow that
+  gains secrets, a write permission, an environment or a deploy step).
+  Other changes need none, whatever their size (decided by Brandon,
+  2026-12-18, HFL-1404). Such a PR gets a walkthrough page
   when it is marked ready. The record holds no internal URLs. A PR that changes a UI carries `screens` in its record: before and after screenshots and a recording of any interaction (factory `hack/walkthrough/screens.mjs`, HFL-1401). A PR that contradicts a recorded decision is a blocking
   finding and goes back to draft. Findings become Linear items the same
   day. The page link goes on the Linear issue, never in the PR, and
