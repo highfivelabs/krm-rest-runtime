@@ -61,7 +61,7 @@ The essentials, in case you can't read it:
   requests or files.
 - The Spectacle method doesn't apply here. The kinds are generated and held
   in place by this repository's own checks.
-- Every non-trivial PR (about 50+ hand-written lines, or IAM, secrets, auth,
+- Every non-trivial PR (more than 200 changed lines, added plus removed, or IAM, secrets, auth,
   CI, migrations, breaking changes) carries a walkthrough record,
   `walkthroughs/<ISSUE>-<slug>.json`, committed by its author before the PR
   is marked ready (no model runs in CI; HFL-1239), and gets a walkthrough page
