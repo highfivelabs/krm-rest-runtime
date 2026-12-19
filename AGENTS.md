@@ -28,22 +28,20 @@ otherwise
 
 The essentials, in case you can't read it:
 
-- Start every piece of work in a new git worktree inside
-  this repository: `git worktree add .worktrees/hfl-142 -b feat/hfl-142-<slug>
-  origin/main` (`.worktrees/` is gitignored). Never make or
-  switch branches in a repo's own checkout, which stays on `main`. When its PR
-  merges, remove the worktree and its local branch; GitHub deletes the
-  remote branch. In the workspace, `bin/sweep-merged` clears leftovers.
-- Claim the Linear issue in coord before you edit (`coord claim HFL-n`), and
-  put its key in the branch name and PR title.
-- Open pull requests as drafts. Mark one ready only when it's finished and
-  green, and put it back in draft before pushing to it again. Ready is how
-  you ask a person to look; never leave a PR in draft for someone's review.
-  A draft labelled `preview` (`gh pr edit N --add-label preview`) invites
-  answers to its questions, not a review or a merge; it is still not mergeable.
-- Never put `[skip ci]` in a commit on a repository with required status
-  checks: the check never reports and the pull request can't merge. CI
-  skips what it can with its own path filter (HFL-1218).
+- Work in a git worktree inside this repository (`git worktree add
+  .worktrees/hfl-142 -b feat/hfl-142-<slug> origin/main`); the main checkout
+  stays on `main` (enforced by plugin hook `bin/worktree-guard`; `bin/setup.sh`
+  and `bin/sweep-merged` report leftovers and checkouts off `main`).
+- Claim the Linear issue in coord before editing (`coord claim HFL-n`) and put
+  its key in the branch name and PR title (plugin SessionStart hook
+  `bin/coord-start` shows status and warns if unclaimed).
+- Open PRs as drafts (`gh pr create --draft`), mark ready only when finished
+  and green, and put a ready PR back in draft (`gh pr ready N --undo`) before
+  pushing again (enforced by plugin hook `bin/pr-guard`; `preview` label
+  invites walkthrough answers without marking ready).
+- Never use `[skip ci]` on repos with required status checks; use workflow
+  path filters (warned by plugin hook `bin/skip-ci-guard` and reported by
+  `factory green-drafts`, HFL-1218).
 - A tab closes when its session has nothing to do. Finished: `coord
   release -complete`. Waiting only on a person: put the question on the
   Linear issue, then `coord handoff -reason blocked_on_human`. Either way,
