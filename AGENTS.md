@@ -118,14 +118,21 @@ The essentials, in case you can't read it:
   can explain every line, writes the summary and is the only author: strip
   agent co-author lines and session links. Details: workspace
   `docs/upstream.md`.
+- Put merge order on the first line (HFL-1594). When a PR must merge before
+  or after another, start its body with `Merge before:` or `Merge after:`
+  and the PR reference, above the summary and outside any fold. A PR
+  targeting a non-default branch starts with `Merge after:` naming the PR
+  whose head is that branch. `bin/pr-guard` checks stacked PRs on create and
+  ready, and `bin/merge-list` shows the order beside each PR.
 - Say why it matters (HFL-1508). Every issue and PR states why and its impact
   radius (who or what is affected, seen or hypothetical); a PR body starts
-  with a two-line summary a person can read cold. Our own repositories keep
+  with a two-line summary a person can read cold, immediately below the
+  merge-order line when present. Our own repositories keep
   AI co-author lines and agent-written descriptions.
 - The PR title and body become the squash commit (HFL-1552). Title: the
   issue key, then an imperative summary that stands alone in a log ("HFL-142:
   Split Policy logic from PolicyBinding", never "Fix bug" or "Phase 1"). Body:
-  the summary first, then the problem, why this approach and its
+  the summary, then the problem, why this approach and its
   shortcomings; it never use internal links, and a generated change says what generated it and
   how to regenerate. Re-read both against the final diff before marking ready
   (the title and summary are checked by plugin hook `bin/pr-guard`).
