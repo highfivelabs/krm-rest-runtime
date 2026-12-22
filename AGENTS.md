@@ -42,6 +42,11 @@ The essentials, in case you can't read it:
 - Never use `[skip ci]` on repos with required status checks; use workflow
   path filters (warned by plugin hook `bin/skip-ci-guard` and reported by
   `factory green-drafts`, HFL-1218).
+- Reach Linear with the scripts in the workspace checkout's `bin/` (`linear-issue`,
+  `linear-comment`, `linear-issue-create`; the key is in the Keychain). A
+  system you can't reach, Notion included: queue the update with its
+  `outbox add`, never drop it; a session that can reach it runs
+  `outbox sweep` (HFL-1538).
 - A tab closes when its session has nothing to do. Finished: `coord
   release -complete`. Waiting only on a person: put the question on the
   Linear issue, then `coord handoff -reason blocked_on_human`. Either way,
