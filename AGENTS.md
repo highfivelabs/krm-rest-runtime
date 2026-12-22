@@ -66,17 +66,20 @@ The essentials, in case you can't read it:
   in place by this repository's own checks.
 - A PR carries a walkthrough record, `walkthroughs/<ISSUE>-<slug>.json`,
   committed by its author before the PR is marked ready (no model runs in
-  CI; HFL-1239), when it has an open question for a person (its record has
-  questions, the `preview` label, or a `questions/` file) or changes
-  security (IAM, secrets, auth, a deploy or apply path, or a workflow that
-  gains secrets, a write permission, an environment or a deploy step).
-  Other changes need none, whatever their size (decided by Brandon,
-  2026-12-18, HFL-1404). Routine dependency and toolchain version bumps
-  need none either (decided by Brandon, 2026-12-18, HFL-1414). Such a PR gets a walkthrough page
-  when it is marked ready. The record holds no internal URLs. A PR that changes a UI carries `screens` in its record: before and after screenshots and a recording of any interaction (factory `hack/walkthrough/screens.mjs`, HFL-1401). A PR that contradicts a recorded decision is a blocking
-  finding and goes back to draft. Findings become Linear items the same
-  day. The page link goes on the Linear issue, never in the PR, and
-  neither holds internal URLs. Details: workspace `docs/walkthroughs.md`.
+  CI; HFL-1239), only when it has an open decision for a person: questions
+  with options in the record, a `questions/` or `asks/` file in the diff, or
+  the `preview` label (decided by Brandon, 2026-12-22, HFL-1630; supersedes
+  HFL-1404's security trigger as a reason on its own). A PR with no open
+  decision needs no record and gets no walkthrough page: the `walkthrough`
+  status passes with `not needed: no open decision`, and the PR lists its
+  choices in a short **Decisions made** section in its description instead.
+  When a PR gets a walkthrough page, the record holds no internal URLs, and
+  if it changes a UI it carries `screens`: before and after screenshots and a
+  recording of any interaction (factory `hack/walkthrough/screens.mjs`,
+  HFL-1401). A PR that contradicts a recorded decision is a blocking finding
+  and goes back to draft. Findings become Linear items the same day. The page
+  link goes on the Linear issue, never in the PR, and neither holds internal
+  URLs. Details: workspace `docs/walkthroughs.md`.
 - Size issues 0, 1, 2, 3, 5 or 8 by PRs, files and decisions needed from a
   person, not hours (HFL-1328). Bigger work is a parent issue that is split;
   its points are the sum of its children. No 13 or 21. At close, record
