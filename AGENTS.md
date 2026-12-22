@@ -122,6 +122,13 @@ The essentials, in case you can't read it:
   radius (who or what is affected, seen or hypothetical); a PR body starts
   with a two-line summary a person can read cold. Our own repositories keep
   AI co-author lines and agent-written descriptions.
+- The PR title and body become the squash commit (HFL-1552). Title: the
+  issue key, then an imperative summary that stands alone in a log ("HFL-142:
+  Split Policy logic from PolicyBinding", never "Fix bug" or "Phase 1"). Body:
+  the summary first, then the problem, why this approach and its
+  shortcomings; it never use internal links, and a generated change says what generated it and
+  how to regenerate. Re-read both against the final diff before marking ready
+  (the title and summary are checked by plugin hook `bin/pr-guard`).
 - Words: never call people "resources"; "ask" is only a verb, so write
   "request" or "question".
 - Repos record decisions, never quotes (HFL-1137). In specs, question files,
