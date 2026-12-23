@@ -73,7 +73,11 @@ The essentials, in case you can't read it:
   decision needs no record and gets no walkthrough page: the `walkthrough`
   status passes with `not needed: no open decision`, and the PR lists its
   choices in a short **Decisions made** section in its description instead.
-  When a PR gets a walkthrough page, the record holds no internal URLs, and
+  When a PR gets a walkthrough page, split questions into **MVP** (`section:
+  "mvp"`, needed for an MVP journey; default for old records) and **Details**
+  (`section: "details"`, deeper design questions; unanswered details can be
+  marked set aside and filed to Linear rather than blocking merge, HFL-1632),
+  the record holds no internal URLs, and
   if it changes a UI it carries `screens`: before and after screenshots and a
   recording of any interaction (factory `hack/walkthrough/screens.mjs`,
   HFL-1401). A PR that contradicts a recorded decision is a blocking finding
