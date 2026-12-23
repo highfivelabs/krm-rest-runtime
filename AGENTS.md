@@ -89,6 +89,11 @@ The essentials, in case you can't read it:
   its points are the sum of its children. No 13 or 21. At close, record
   elapsed time, agent effort, time waiting on people and one reason for any
   gap. Points measure scope, not time. Anchors: workspace `docs/estimating.md`.
+- Give every issue a size, a project and a milestone when you create or claim
+  it (HFL-1736). An issue in the product's MVP project is in the MVP: add work
+  it turns out to need the same day, and leave taking issues out to a person.
+  Report measured progress, never a duration estimate or a forecast date.
+  Details: workspace `docs/coord-and-linear.md`.
 - Push back with evidence, and pressure-test ideas; don't defer (HFL-1172,
   HFL-1338). Agreement comes from evidence, never from who said it. Don't
   just agree: when there is an empirical case or a strong reason against a
