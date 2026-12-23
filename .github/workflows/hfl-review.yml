@@ -32,14 +32,14 @@ jobs:
         github.event_name == 'pull_request_target' ||
         (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
       )
-    uses: highfivelabs/krm-ci/.github/workflows/krm-review.yml@5408a1803362e9eac09258d0e182417c74e88557 # v1.10.0
+    uses: highfivelabs/krm-ci/.github/workflows/krm-review.yml@96f4a0cb5544765a997a07b01fa90644d15ebcf1 # v1.10.1
     permissions:
       contents: read
       issues: write
       pull-requests: write
       statuses: write
     with:
-      ci-ref: 5408a1803362e9eac09258d0e182417c74e88557
+      ci-ref: 96f4a0cb5544765a997a07b01fa90644d15ebcf1
       provider: ${{ vars.HFL_REVIEW_PROVIDER || 'claude' }}
       auth: ${{ vars.HFL_REVIEW_AUTH || 'subscription' }}
       openai-model: ${{ vars.HFL_REVIEW_OPENAI_MODEL || 'gpt-6.2-sol' }}
