@@ -1016,14 +1016,18 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   a dotted field fills one inside an object (Confluent's Flink connection's
   `spec.auth_data.data`, a JSON string of its credentials).
   Write-only fields (never returned by the API) are re-sent only when what
-  is sent changes (`status.appliedHash`).
+  is sent changes (`status.appliedHash`). What a Secret fills is sent and
+  not shown ("Who may use a namespace's Secrets" below), so it cannot fill
+  a field the status has to show: the one a kind is named by, or a field of
+  a link, which its undo sends (`InvalidSpec`).
 - `spec.fieldRefs: {<field>: {kind, name, fieldPath}}` fills a spec field
   (a path parameter or a body field) from another object of the vendor's
   in the same namespace, and a dotted field fills one inside an object
   (`scope.workspace_id: {kind: Workspace, name: ws}`, the objects on the
   way made where they are not set): by default its `status.id`, once it is Ready
   (`fieldPath: spec.x` takes a spec field at once; `apiVersion` is needed
-  only where the kind's name is in more than one group). Nothing is sent
+  only where the kind's name is in more than one group, and one outside the
+  vendor's groups, such as a Secret's, is `InvalidSpec`). Nothing is sent
   until every reference resolves; meanwhile the object is
   `Ready=False, WaitingForReference`. The values used are kept in
   `status.resolvedRefs`, so the object can still be read and deleted after
@@ -1163,6 +1167,49 @@ they keep to the same policy.
 Whatever the policy, a condition's message holds at most 1 KiB of an
 error's text (`reconciler.MaxStatusMessage`), and `rest.Expand` refuses a
 path parameter whose value is `.` or `..`.
+
+### Who may use a namespace's Secrets
+
+**Being allowed to create or change a vendor's objects in a namespace
+amounts to being allowed to use every Secret in that namespace,** as being
+allowed to create a Pod there does. Grant the kinds only to those you would
+let use its Secrets, and keep Secrets they should not use in another
+namespace: an object never reaches a Secret, a Connection or another object
+outside its own.
+
+- `spec.secretRefs` sends any key of any Secret in the namespace to the
+  vendor account the object's Connection reaches, where whoever can sign in
+  to that account may read it.
+- A Connection decides where credentials go: `spec.baseURL` names the host,
+  and `spec.secretRef` any Secret of the namespace that has the vendor's
+  credential keys. Whoever may create or change a Connection can have those
+  keys sent to a server of their own. For a vendor whose key is `token`,
+  that includes a service account's token Secret. Grant `connections` to
+  fewer people than the other kinds, and name the hosts a Connection may
+  reach with `--allowed-hosts` (or `--endpoints=public`, for a vendor that
+  names its own).
+
+Reading an object is not using its Secrets. A value from `spec.secretRefs`
+is kept out of the status, conditions and the manager's log: the field it
+fills is left out of `status.atProvider` whatever the API answers in it, and
+so is the value wherever else it appears; in a message it reads `***`.
+`status.hiddenFields` names the fields. One stays hidden after `secretRefs`
+drops it, as the API still answers the value, until the spec sets the field
+itself and the API answers the same.
+
+These can still show it:
+
+- a value of fewer than 4 characters, outside its own field;
+- one the API answers changed (cut, masked), or an earlier value of the
+  Secret, in another field;
+- an ID the API makes from it (`status.id`, which later calls need);
+- once `secretRefs` has dropped it: an error, or another field where the API
+  does not answer the field itself (a connection string that holds a
+  write-only password). Change the value at the vendor before you drop the
+  reference.
+
+`status.appliedHash` is a short hash of what was sent, so a value that is
+easy to guess can be checked against it: use long random ones.
 
 The manager reads Secrets by name, in the namespace of the object that
 names them, from the API server: it never caches, lists or watches them.

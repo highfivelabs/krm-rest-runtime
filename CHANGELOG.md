@@ -20,6 +20,42 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-23
+
+### Security
+
+- `spec.fieldRefs` refuses an `apiVersion` outside the vendor's own API
+  groups. The reference was read with the manager's rights, so it could take
+  a field of a Secret in the object's namespace, which was then sent to the
+  vendor and shown in `status.resolvedRefs`. An object with such a reference
+  reports `InvalidSpec` and sends nothing; what its status kept of the value
+  is taken out, and it can be deleted (where the reference filled part of
+  the resource's path, set that field first).
+- A value `spec.secretRefs` takes from a Secret no longer shows in
+  `status.atProvider`, in conditions, in the error a reconcile returns or in
+  the log, also where the API repeats it. `status.hiddenFields` names the
+  fields left out. A status written before is cleaned at the object's next
+  reconcile. A copy that `spec.fieldRefs` took from another object's status
+  goes once that object's own is clean, and not while the copy's object is
+  paused. A link, element or grant already made with a field from a
+  Secret goes on naming it, as its undo needs it, until the spec sets the
+  field or the object is deleted.
+- README: being allowed to create a vendor's objects amounts to being
+  allowed to use the namespace's Secrets, and a Connection's `baseURL`
+  decides where its credentials are sent.
+
+### Changed
+
+- `spec.secretRefs` is refused (`InvalidSpec`) for a field the status has to
+  show: the one a kind's ID comes from (`name`, on a kind named by it), and
+  the fields of a link, an element or a grant that its undo is made from.
+  Set these in the spec.
+- `spec.fieldRefs` no longer takes `status.atProvider.<field>` of an object
+  that fills that field from a Secret (`InvalidSpec`): name the Secret in
+  `spec.secretRefs` of both. A field of its status left out because it holds
+  the value (a host name made from it) is not there to take either.
+- `status.resolvedRefs` keeps only the references the spec still has.
+
 ## [0.32.0] - 2026-12-13
 
 ### Added

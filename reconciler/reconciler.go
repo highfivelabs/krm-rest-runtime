@@ -7,7 +7,8 @@
 //
 // Spec fields keep the vendor API's own names, so the vendor's API reference
 // applies field for field. Path parameters are top-level spec fields too.
-// spec.secretRefs fills body fields from Secrets: {"<field>": {name, key}};
+// spec.secretRefs fills body fields from Secrets: {"<field>": {name, key}},
+// whose values never show in the status or a log (hidden.go);
 // spec.fieldRefs fills spec fields from other objects (refs.go).
 //
 // The object is namespaced; it reaches the vendor through the Connection
@@ -152,8 +153,15 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).For(u).Named(strings.ToLower(r.Kind.Kind + "." + r.Kind.Group)).Complete(r)
 }
 
-// Reconcile drives one object toward its spec.
+// Reconcile drives one object toward its spec. The error it returns is
+// logged by the controller, so it holds no value from a Secret (hidden.go).
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, h := withHidden(ctx)
+	res, err := r.reconcile(ctx, req)
+	return res, h.err(err)
+}
+
+func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if r.Kind.IsDraft() {
 		// Its calls are guesses: nothing is sent, ever.
 		return ctrl.Result{}, reconcile.TerminalError(errors.New(r.Kind.DraftReason()))
@@ -205,6 +213,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.fail(ctx, obj, "ConnectionError", err, nil)
 	}
 	params, err := r.params(obj, spec)
+	if err != nil && deleting && len(hiddenFrom(ctx).refs) > 0 {
+		err = fmt.Errorf("%w: its reference is refused, so set the field itself, or annotate %s: %s to leave the resource", err, AnnDeletionPolicy, DeletionPolicyAbandon)
+	}
 	if err != nil {
 		return r.fail(ctx, obj, "InvalidSpec", err, nil)
 	}
@@ -265,6 +276,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		controllerutil.RemoveFinalizer(obj, r.finalizer())
 		return ctrl.Result{}, r.Client.Update(ctx, obj)
+	}
+	if err := r.secretRefsErr(spec); err != nil {
+		return r.fail(ctx, obj, "InvalidSpec", err, nil)
 	}
 	if policy == PolicyObserve {
 		// Read only: no finalizer (its deletion releases it), no hooks
@@ -378,7 +392,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 		if err := r.retire(ctx, api, obj, params); err != nil {
-			log.FromContext(ctx).Error(err, "retiring replaced tokens; tried again at the next sync")
+			log.FromContext(ctx).Error(hiddenFrom(ctx).err(err), "retiring replaced tokens; tried again at the next sync")
 			return ctrl.Result{RequeueAfter: min(RefRetry, rotationRequeue(obj, r.clock()))}, nil
 		}
 		return ctrl.Result{RequeueAfter: rotationRequeue(obj, r.clock())}, nil
@@ -907,7 +921,7 @@ func (r *Reconciler) write(ctx context.Context, api *rest.Client, op *descriptor
 			// The update already succeeded. Keep the last observation
 			// and record the applied hash so a failed refresh does not
 			// repeat a write such as publishing a new version.
-			log.FromContext(ctx).Error(err, "Reading resource after a successful update")
+			log.FromContext(ctx).Error(hiddenFrom(ctx).err(err), "Reading resource after a successful update")
 			return cur, action, nil
 		}
 		return nil, "", fmt.Errorf("read after %s: %w", action, err)
@@ -1460,7 +1474,7 @@ func (r *Reconciler) params(obj *unstructured.Unstructured, spec map[string]any)
 // body is the spec without path parameters and our own fields, with
 // spec.secretRefs resolved.
 func (r *Reconciler) body(ctx context.Context, obj *unstructured.Unstructured, spec map[string]any) (map[string]any, error) {
-	isParam := map[string]bool{"connectionRef": true, "secretRefs": true, FieldRefs: true, WriteSecretRef: true}
+	isParam := map[string]bool{"connectionRef": true, SecretRefs: true, FieldRefs: true, WriteSecretRef: true}
 	if r.Kind.Replace != nil {
 		isParam[ReplaceOnChange] = true
 	}
@@ -1486,7 +1500,8 @@ func (r *Reconciler) body(ctx context.Context, obj *unstructured.Unstructured, s
 			}
 		}
 	}
-	refs, _, _ := unstructured.NestedMap(spec, "secretRefs")
+	h := hiddenFrom(ctx)
+	refs, _, _ := unstructured.NestedMap(spec, SecretRefs)
 	for field, ref := range refs {
 		m, _ := ref.(map[string]any)
 		name, _ := m["name"].(string)
@@ -1499,6 +1514,7 @@ func (r *Reconciler) body(ctx context.Context, obj *unstructured.Unstructured, s
 		if !ok {
 			return nil, fmt.Errorf("secretRefs.%s: secret %s has no key %q", field, name, key)
 		}
+		h.add(string(v)) // sent, and never shown
 		if strings.Contains(field, ".") {
 			// Inside an object (Confluent's Flink connection auth_data.data,
 			// a JSON string of the connection's secret keys).
@@ -1507,6 +1523,7 @@ func (r *Reconciler) body(ctx context.Context, obj *unstructured.Unstructured, s
 		}
 		out[field] = string(v)
 	}
+	h.read = true
 	return out, nil
 }
 
@@ -1698,11 +1715,17 @@ func (r *Reconciler) protected(ctx context.Context, obj *unstructured.Unstructur
 	return ctrl.Result{}, nil
 }
 
+// writeStatus writes every status there is, so what must not show in one is
+// taken out here (hide).
 func (r *Reconciler) writeStatus(ctx context.Context, obj *unstructured.Unstructured, status map[string]any) error {
+	_, herr := r.hide(ctx, obj, status)
 	if err := unstructured.SetNestedField(obj.Object, status, "status"); err != nil {
 		return err
 	}
-	return r.Client.Status().Update(ctx, obj)
+	if err := r.Client.Status().Update(ctx, obj); err != nil {
+		return err
+	}
+	return herr
 }
 
 func condition(t string, s metav1.ConditionStatus, reason, msg string) map[string]any {

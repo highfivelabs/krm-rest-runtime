@@ -17,6 +17,12 @@ import (
 	"github.com/highfivelabs/krm-rest-runtime/descriptor"
 )
 
+// SecretRefs is the spec field that fills body fields from Secrets of the
+// object's namespace: {"<field>": {name, key}}. Whoever may create the
+// object may so use any Secret of the namespace, as whoever may create a
+// Pod may; what it holds is sent to the vendor and never shown (hidden.go).
+const SecretRefs = "secretRefs"
+
 // WriteSecretRef is the spec field naming the Secret a kind's secret
 // outputs are written to: {name}.
 const WriteSecretRef = "writeSecretRef"
