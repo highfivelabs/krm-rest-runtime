@@ -415,7 +415,7 @@ func TestFieldRefsRefusedCleanOldStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, reason, _ := e.reconcile("Widget", "w")
+	got, _, _ := e.reconcile("Widget", "w")
 	old(got)
 	check := func(when string) {
 		t.Helper()
