@@ -184,6 +184,9 @@ func (r *Reconciler) paused(ctx context.Context, obj *unstructured.Unstructured,
 	for _, c := range conds {
 		if m, _ := c.(map[string]any); m != nil && m["type"] == "Paused" {
 			if m["status"] == string(metav1.ConditionTrue) && m["reason"] == reason && m["message"] == msg {
+				if changed, err := r.hide(ctx, obj, status); changed || err != nil {
+					return ctrl.Result{}, r.writeStatus(ctx, obj, status) // written before a Secret's value was hidden
+				}
 				return ctrl.Result{}, nil // recorded already: nothing to write
 			}
 			continue

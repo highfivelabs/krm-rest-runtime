@@ -256,6 +256,47 @@ func TestFieldRefsRefuseBothAndUnknownKinds(t *testing.T) {
 	}
 }
 
+// A reference names one of the vendor's kinds and nothing else: the manager
+// may read more than the person who made the object, so an apiVersion naming
+// another group (a Secret, another vendor's kind, a look-alike) is refused
+// before anything is read. Nothing is sent, and nothing of it reaches status.
+func TestFieldRefsRefuseKindsOfOtherGroups(t *testing.T) {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "db"}, Data: map[string][]byte{"password": []byte("hunter2")}}
+	refs := map[string]map[string]any{
+		"secret":     {"apiVersion": "v1", "kind": "Secret", "name": "db", "fieldPath": "data.password"},
+		"other":      {"apiVersion": "things.other.hfl.dev/v1alpha1", "kind": "Widget", "name": "w"},
+		"look-alike": {"apiVersion": "things.notexample.hfl.dev/v1alpha1", "kind": "Widget", "name": "w"},
+	}
+	objs := []client.Object{secret}
+	for name, ref := range refs {
+		objs = append(objs, obj("Gadget", name, map[string]any{"name": "g1", "fieldRefs": map[string]any{"widgetID": ref}}))
+	}
+	e := newRefEnv(t, objs...)
+	for name := range refs {
+		got, reason, calls := e.reconcile("Gadget", name)
+		if reason != "InvalidSpec" || len(calls) != 0 {
+			t.Errorf("%s: reason %q, calls %v; want InvalidSpec and no calls", name, reason, calls)
+		}
+		if st, _ := json.Marshal(got.Object["status"]); strings.Contains(string(st), "aHVudGVyMg") {
+			t.Errorf("%s: the Secret's value is in status: %s", name, st)
+		}
+	}
+}
+
+// The vendor's own group with its apiVersion still resolves.
+func TestFieldRefsTakeAnApiVersionOfTheVendor(t *testing.T) {
+	gadget := obj("Gadget", "g", map[string]any{"name": "g1",
+		"fieldRefs": map[string]any{"widgetID": map[string]any{"apiVersion": "things.example.hfl.dev/v1alpha1", "kind": "Widget", "name": "w"}}})
+	widget := obj("Widget", "w", map[string]any{"name": "w1"})
+	e := newRefEnv(t, gadget, widget)
+	if _, reason, _ := e.reconcile("Widget", "w"); reason != "Created" {
+		t.Fatalf("parent: %q", reason)
+	}
+	if _, reason, calls := e.reconcile("Gadget", "g"); reason != "Created" || len(calls) == 0 {
+		t.Fatalf("child: reason %q, calls %v", reason, calls)
+	}
+}
+
 // The parent Ready before the child is first reconciled: the reference
 // resolves at once, on an object with no status yet.
 func TestFieldRefsResolveOnFirstReconcile(t *testing.T) {
@@ -354,5 +395,219 @@ func TestFieldRefsNestedRules(t *testing.T) {
 		if reason != "InvalidSpec" || len(calls) != 0 {
 			t.Errorf("%s: reason %q, calls %v; want InvalidSpec and no calls", name, reason, calls)
 		}
+	}
+}
+
+// Status an earlier version wrote for a reference that is refused now holds
+// the Secret's value: it goes at the next reconcile, wherever it is, and
+// stays gone once the reference is removed.
+func TestFieldRefsRefusedCleanOldStatus(t *testing.T) {
+	const b64 = "aHVudGVyMg=="
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "db"}, Data: map[string][]byte{"password": []byte("hunter2")}}
+	widget := obj("Widget", "w", map[string]any{"fieldRefs": map[string]any{
+		"name": map[string]any{"apiVersion": "v1", "kind": "Secret", "name": "db", "fieldPath": "data.password"}}})
+	e := newRefEnv(t, secret, widget)
+	old := func(got *unstructured.Unstructured) {
+		got.Object["status"] = map[string]any{"id": "1", "appliedHash": "h",
+			"resolvedRefs": map[string]any{"name": b64},
+			"atProvider":   map[string]any{"id": "1", "name": b64, "slug": "w-" + b64}}
+		if err := e.c.Status().Update(e.ctx, got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, reason, _ := e.reconcile("Widget", "w")
+	old(got)
+	check := func(when string) {
+		t.Helper()
+		if st, _ := json.Marshal(got.Object["status"]); strings.Contains(string(st), "aHVudGVyMg") {
+			t.Errorf("%s: the Secret's value is in status: %s", when, st)
+		}
+	}
+	got, reason, calls := e.reconcile("Widget", "w")
+	if reason != "InvalidSpec" || len(calls) != 0 {
+		t.Fatalf("reason %q, calls %v", reason, calls)
+	}
+	check("refused")
+	if id, _, _ := unstructured.NestedString(got.Object, "status", "id"); id != "1" {
+		t.Errorf("status.id %q", id)
+	}
+
+	// Removed from the spec before the upgrade: only resolvedRefs says it.
+	got.Object["spec"] = map[string]any{"name": "w1"}
+	if err := e.c.Update(e.ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	old(got)
+	got, _, _ = e.reconcile("Widget", "w")
+	if rr, ok, _ := unstructured.NestedMap(got.Object, "status", "resolvedRefs"); ok {
+		t.Errorf("resolvedRefs of a reference the spec no longer has: %v", rr)
+	}
+	check("reference removed")
+}
+
+// An object with a refused reference can be deleted: the delete needs the
+// ID, not the field the reference filled.
+func TestFieldRefsRefusedDoNotHoldADelete(t *testing.T) {
+	widget := obj("Widget", "w", map[string]any{"name": "w1"})
+	e := newRefEnv(t, widget)
+	got, reason, _ := e.reconcile("Widget", "w")
+	if reason != "Created" {
+		t.Fatalf("reason %q", reason)
+	}
+	got.Object["spec"] = map[string]any{"fieldRefs": map[string]any{
+		"name": map[string]any{"apiVersion": "v1", "kind": "Secret", "name": "db", "fieldPath": "data.password"}}}
+	if err := e.c.Update(e.ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	e.delete("Widget", "w")
+	got, reason, calls := e.reconcile("Widget", "w")
+	if got != nil || len(calls) != 1 || !strings.HasPrefix(calls[0], "DELETE /widgets/") {
+		t.Fatalf("still there (%q), calls %v", reason, calls)
+	}
+}
+
+// One that filled part of the resource's path: the value last used deletes
+// it where the status still has it; else the object says what to set.
+func TestFieldRefsRefusedInAPathOnDelete(t *testing.T) {
+	bad := map[string]any{"widgetID": map[string]any{"apiVersion": "v1", "kind": "Secret", "name": "db", "fieldPath": "data.password"}}
+	for _, kept := range []bool{true, false} {
+		gadget := obj("Gadget", "g", map[string]any{"name": "g1", "fieldRefs": bad})
+		gadget.SetFinalizers([]string{"things.example.hfl.dev/finalizer"})
+		e := newRefEnv(t, gadget)
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(gadget.GroupVersionKind())
+		if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: "team-a", Name: "g"}, got); err != nil {
+			t.Fatal(err)
+		}
+		got.Object["status"] = map[string]any{"id": "7", "appliedHash": "h", "resolvedRefs": map[string]any{"widgetID": "w-of-old"}}
+		if err := e.c.Status().Update(e.ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		if !kept {
+			e.reconcile("Gadget", "g") // cleans the status
+		}
+		e.delete("Gadget", "g")
+		got, _, calls := e.reconcile("Gadget", "g")
+		if kept {
+			if got != nil || len(calls) != 1 || calls[0] != "DELETE /widgets/w-of-old/gadgets/7" {
+				t.Errorf("not deleted: %v, calls %v", got, calls)
+			}
+			continue
+		}
+		st, _ := json.Marshal(got.Object["status"])
+		if len(calls) != 0 || !strings.Contains(string(st), "set the field itself") {
+			t.Errorf("calls %v, status %s", calls, st)
+		}
+	}
+}
+
+// A delete that fails is tried again with the same value.
+func TestFieldRefsRefusedInAPathOnDeleteRetried(t *testing.T) {
+	gadget := obj("Gadget", "g", map[string]any{"name": "g1", "connectionRef": map[string]any{"name": "late"}, "fieldRefs": map[string]any{
+		"widgetID": map[string]any{"apiVersion": "v1", "kind": "Secret", "name": "db", "fieldPath": "data.password"}}})
+	gadget.SetFinalizers([]string{"things.example.hfl.dev/finalizer"})
+	e := newRefEnv(t, gadget)
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(gadget.GroupVersionKind())
+	if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: "team-a", Name: "g"}, got); err != nil {
+		t.Fatal(err)
+	}
+	got.Object["status"] = map[string]any{"id": "7", "appliedHash": "h", "resolvedRefs": map[string]any{"widgetID": "w-of-old"}}
+	if err := e.c.Status().Update(e.ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	e.delete("Gadget", "g")
+	if _, reason, _ := e.reconcile("Gadget", "g"); reason != "ConnectionError" {
+		t.Fatalf("reason %q", reason)
+	}
+	conn := &unstructured.Unstructured{}
+	conn.SetGroupVersionKind(e.f.ConnectionGVK())
+	if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: "team-a", Name: "default"}, conn); err != nil {
+		t.Fatal(err)
+	}
+	late := &unstructured.Unstructured{Object: map[string]any{"spec": conn.Object["spec"]}}
+	late.SetGroupVersionKind(e.f.ConnectionGVK())
+	late.SetNamespace("team-a")
+	late.SetName("late")
+	if err := e.c.Create(e.ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, calls := e.reconcile("Gadget", "g"); got != nil || len(calls) != 1 || calls[0] != "DELETE /widgets/w-of-old/gadgets/7" {
+		t.Errorf("not deleted: %v, calls %v", got, calls)
+	}
+}
+
+// A reference to another object's field that a Secret fills is refused: the
+// status no longer shows it, and waiting for it would never end.
+func TestFieldRefsRefuseAnotherObjectsSecretField(t *testing.T) {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "db"}, Data: map[string][]byte{"password": []byte("hunter2")}}
+	widget := obj("Widget", "w", map[string]any{"secretRefs": map[string]any{"name": map[string]any{"name": "db", "key": "password"}}})
+	cog := obj("Cog", "c", map[string]any{"fieldRefs": map[string]any{
+		"name": map[string]any{"kind": "Widget", "name": "w", "fieldPath": "status.atProvider.name"}}})
+	e := newRefEnv(t, secret, widget, cog)
+	if _, reason, _ := e.reconcile("Widget", "w"); reason != "Created" {
+		t.Fatalf("widget: %q", reason)
+	}
+	got, _, _ := e.reconcile("Cog", "c")
+	got.Object["status"] = map[string]any{"id": "7", "resolvedRefs": map[string]any{"name": "hunter2"}, "atProvider": map[string]any{"id": "7", "name": "hunter2"}}
+	if err := e.c.Status().Update(e.ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	got, reason, calls := e.reconcile("Cog", "c")
+	if reason != "InvalidSpec" || len(calls) != 0 {
+		t.Errorf("reason %q, calls %v", reason, calls)
+	}
+	if st, _ := json.Marshal(got.Object["status"]); strings.Contains(string(st), "hunter2") {
+		t.Errorf("the Secret's value is in status: %s", st)
+	}
+}
+
+// The same where the other object's status leaves the field out because it
+// holds the value (a host name made from it): the copy an earlier version
+// took goes, and the object can still be deleted.
+func TestFieldRefsCopyOfAWithheldFieldIsCleaned(t *testing.T) {
+	for _, tc := range []string{"Ready", "not Ready", "after another reference that fails"} {
+		t.Run(tc, func(t *testing.T) { testWithheldCopy(t, tc) })
+	}
+}
+
+func testWithheldCopy(t *testing.T, tc string) {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "db"}, Data: map[string][]byte{"password": []byte("hunter2")}}
+	widget := obj("Widget", "w", map[string]any{"secretRefs": map[string]any{"name": map[string]any{"name": "db", "key": "password"}}})
+	cog := obj("Cog", "c", map[string]any{"fieldRefs": map[string]any{
+		"name": map[string]any{"kind": "Widget", "name": "w", "fieldPath": "status.atProvider.host"}}})
+	if tc == "after another reference that fails" {
+		_ = unstructured.SetNestedMap(cog.Object, map[string]any{"kind": "Widget", "name": "w", "fieldPath": "status.atProvider.name"}, "spec", "fieldRefs", "alias")
+	}
+	e := newRefEnv(t, secret, widget, cog)
+	if _, reason, _ := e.reconcile("Widget", "w"); reason != "Created" {
+		t.Fatalf("widget: %q", reason)
+	}
+	if tc == "not Ready" {
+		got, _, _ := e.reconcile("Widget", "w")
+		_ = unstructured.SetNestedSlice(got.Object, []any{map[string]any{"type": "Ready", "status": "False", "reason": "SyncFailed"}}, "status", "conditions")
+		if err := e.c.Status().Update(e.ctx, got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _, _ := e.reconcile("Cog", "c")
+	got.Object["status"] = map[string]any{"id": "7", "resolvedRefs": map[string]any{"name": "hunter2.example.com"}, "atProvider": map[string]any{"id": "7", "name": "hunter2.example.com"}}
+	if err := e.c.Status().Update(e.ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	got, reason, calls := e.reconcile("Cog", "c")
+	want := "WaitingForReference"
+	if tc == "after another reference that fails" {
+		want = "InvalidSpec"
+	}
+	if reason != want || len(calls) != 0 {
+		t.Errorf("reason %q, calls %v", reason, calls)
+	}
+	if st, _ := json.Marshal(got.Object["status"]); strings.Contains(string(st), "hunter2") {
+		t.Errorf("the Secret's value is in status: %s", st)
+	}
+	e.delete("Cog", "c")
+	if got, reason, calls := e.reconcile("Cog", "c"); got != nil {
+		t.Errorf("not deleted: reason %q, calls %v", reason, calls)
 	}
 }
