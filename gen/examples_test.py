@@ -365,5 +365,20 @@ class ByPath(unittest.TestCase):
         self.assertIsNone(examples.aligned(dict(v.kind("Secret"), read=gq["read"]), gq))
 
 
+class SamplePrivateKey(unittest.TestCase):
+    """A spec's sample private key never reaches an example: secret scanners
+    fail on it. The strings are split so they don't fail here either."""
+
+    KEY = ("-----BEGIN RSA " "PRIVATE KEY-----\nMIIBsample\n-----END RSA " "PRIVATE KEY-----\n")
+    CERT = "-----BEGIN CERTIFICATE-----\nMIIBsample\n-----END CERTIFICATE-----\n"
+
+    def test_fill(self):
+        self.assertEqual(examples.fill({"a": [{"key": self.KEY}]}, "n"), {"a": [{"key": "<private-key-pem>"}]})
+        self.assertEqual(examples.fill(self.CERT + self.KEY, "n"), self.CERT + "<private-key-pem>")
+        # Cut off, as a shortened spec sample is.
+        self.assertEqual(examples.fill("-----BEGIN " "PRIVATE KEY-----\nMIIBsample...", "n"), "<private-key-pem>")
+        self.assertEqual(examples.fill(self.CERT, "n"), self.CERT)
+
+
 if __name__ == "__main__":
     unittest.main()
