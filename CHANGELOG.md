@@ -20,6 +20,11 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Fixed
+
+- An example writes `<private-key-pem>` where a spec's sample holds a PEM
+  private key, so secret scanners pass on a vendor's generated examples.
+
 ## [0.33.0] - 2026-12-23
 
 ### Security
