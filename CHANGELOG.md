@@ -22,6 +22,9 @@ in the pull requests (#1 to #34).
 
 ### Fixed
 
+- A kind with `id.find` no longer takes over a resource that only matches the
+  spec: it reported it `Ready` and deleted it with the object (HFL-1962). Set
+  `krm.hfl.dev/adopt-id` to take one over.
 - A create whose answer or ID was lost is no longer sent again, which made
   the resource twice (HFL-1962). The object says `CreateOutcomeUnknown`
   until someone sets `krm.hfl.dev/adopt-id` or removes

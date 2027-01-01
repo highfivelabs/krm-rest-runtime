@@ -271,7 +271,7 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if r.Kind.Shape == descriptor.CRUD && r.Kind.Create != nil && createPending(obj) {
 			// What the create made, if anything, is not known: look for it
 			// where it can be looked for, else hold the object.
-			if r.Kind.ID.Find == nil || params[r.Kind.ID.Param] != "" || !r.foundFirst(ctx, api, params, map[string]any{}, &err) {
+			if r.Kind.ID.Find == nil || params[r.Kind.ID.Param] != "" || !r.foundFirst(r.withIntent(ctx, obj), api, params, map[string]any{}, &err) {
 				return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (or %s: %s, to leave whatever was made)", errCreateUnknown, AnnDeletionPolicy, DeletionPolicyAbandon), nil)
 			}
 		}
@@ -749,20 +749,57 @@ func (r *Reconciler) listed(ctx context.Context, api *rest.Client, a *descriptor
 
 // found is the ID of a resource a create made without answering it
 // (ID.Find): the element of its list that holds what the spec sets; "" for
-// none yet.
+// found looks for the resource a create made when it answered no ID
+// (ID.Find): the element of its list that holds what the spec sets; "" for
+// none. More than one such element is an error: which is this object's is
+// not known.
 func (r *Reconciler) found(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) (string, error) {
-	id, _, err := r.listed(ctx, api, r.Kind.ID.Find, params, body, r.Kind.ID.Find.MatchesSpec)
+	find := r.Kind.ID.Find
+	var matched []map[string]any
+	var vals map[string]any
+	_, path, err := r.listed(ctx, api, find, params, body, func(e, v map[string]any) bool {
+		if find.MatchesSpec(e, v) {
+			matched, vals = append(matched, e), v
+		}
+		return false // every page, to know there is no second
+	})
 	if err != nil {
 		return "", fmt.Errorf("finding the %s made: %w", r.Kind.Kind, err)
 	}
-	return id, nil
+	if len(matched) == 0 {
+		return "", nil
+	}
+	from := r.Kind.ID.From
+	if find.ID != "" {
+		from = strings.ReplaceAll(find.ID, ".", "/")
+	}
+	var ids []string
+	for _, e := range matched {
+		id := descriptor.Dig(e, from)
+		if id == nil || IDString(id) == "" {
+			return "", fmt.Errorf("finding the %s made: the match has no %q", r.Kind.Kind, from)
+		}
+		if !slices.Contains(ids, IDString(id)) {
+			ids = append(ids, IDString(id))
+		}
+	}
+	if len(ids) > 1 {
+		return "", fmt.Errorf("finding the %s made: %d at %s match %v (%s): which is this object's is not known; set %s to the one it is",
+			r.Kind.Kind, len(ids), path, vals, strings.Join(ids, ", "), AnnAdoptID)
+	}
+	return ids[0], nil
 }
 
-// foundFirst looks, before a create, for the resource a create made
-// earlier without answering its ID (ID.Find), and takes its ID; false when
-// there is none (or err is set).
+// foundFirst looks, before a create, for a resource holding what the spec
+// sets (ID.Find). With a create of this object's own outstanding that is what
+// it made, and its ID is taken. With none, it is another's: nothing is
+// created beside it and it is not taken over. False when there is nothing to
+// take (err is set when that stops the create).
 func (r *Reconciler) foundFirst(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any, err *error) bool {
 	id, ferr := r.found(ctx, api, params, body)
+	if ferr == nil && id != "" {
+		ferr = r.othersFound(ctx, id)
+	}
 	if ferr != nil {
 		*err = ferr
 		return false
@@ -772,6 +809,16 @@ func (r *Reconciler) foundFirst(ctx context.Context, api *rest.Client, params ma
 	}
 	params[r.Kind.ID.Param] = id
 	return true
+}
+
+// othersFound is the error for a match found when no create of the object's
+// is outstanding; nil when one is.
+func (r *Reconciler) othersFound(ctx context.Context, id string) error {
+	if in := intentFrom(ctx); in != nil && createPending(in.obj) {
+		return nil
+	}
+	return fmt.Errorf("a %s holding what the spec sets exists already (%s), and this object has no record of making it: set %s: %q to take it over",
+		r.Kind.Kind, id, AnnAdoptID, id)
 }
 
 func matchText(m map[string]string) string {
