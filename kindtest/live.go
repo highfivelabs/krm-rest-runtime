@@ -45,7 +45,7 @@ const (
 	// cassettes (default hack/live/cassettes); "off": a live run records none.
 	EnvLiveCassettes = "KRM_LIVE_CASSETTES"
 	// EnvLiveRequire=1: no credentials fails the run instead of skipping it
-	// (a scheduled re-record that cannot reach its secret is broken).
+	// (a re-record that cannot reach its secret is broken).
 	EnvLiveRequire = "KRM_LIVE_REQUIRE"
 )
 

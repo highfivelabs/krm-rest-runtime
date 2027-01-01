@@ -51,7 +51,7 @@ func liveSetup(t *testing.T, vendor *rest.Vendor, liveYAML []byte) *liveRun {
 	raw, skip := liveCredentials(cfg)
 	if skip != "" {
 		if os.Getenv(EnvLiveRequire) == "1" {
-			t.Fatal(skip) // a scheduled run with no credentials is a failure, not a quiet skip
+			t.Fatal(skip) // a run that requires credentials fails, not a quiet skip
 		}
 		t.Skip(skip)
 	}
