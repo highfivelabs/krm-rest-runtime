@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -166,7 +167,7 @@ func TestCreatePendingWithAdoptID(t *testing.T) {
 }
 
 // A deletion with a create outstanding looks for what the spec sets, not for
-// any element that sets nothing.
+// any element that sets nothing, and deletes neither.
 func TestDeletionDoesNotTakeAnUnnamedElement(t *testing.T) {
 	k := item()
 	k.ID.Find = &descriptor.Adopt{Method: "GET", Path: "/items", Find: &descriptor.Find{List: "items"}, Match: map[string]string{"name": "{name}"}}
@@ -193,10 +194,8 @@ func TestDeletionDoesNotTakeAnUnnamedElement(t *testing.T) {
 	if err := c.Delete(ctx, obj); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Reconcile(ctx, req); err != nil {
-		t.Fatal(err)
-	}
-	if len(deleted) != 1 || deleted[0] != "/items/ours" {
-		t.Fatalf("deleted %v", deleted)
+	_, err := r.Reconcile(ctx, req)
+	if err == nil || !strings.Contains(err.Error(), "ours") || strings.Contains(err.Error(), "theirs") || len(deleted) != 0 {
+		t.Fatalf("deleted %v: %v", deleted, err)
 	}
 }

@@ -269,19 +269,14 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		if r.Kind.Shape == descriptor.CRUD && r.Kind.Create != nil && createPending(obj) {
-			// What the create made, if anything, is not known: look for it
-			// where it can be looked for, else hold the object.
-			var body map[string]any
+			// What the create made, if anything, is not known: hold the
+			// object, naming what holds what the spec sets where that can
+			// be looked for. Nothing is deleted on a match alone.
+			cause := errCreateUnknown
 			if r.Kind.ID.Find != nil && params[r.Kind.ID.Param] == "" {
-				// What the spec sets, as the create sent it: a match on less
-				// would be another's.
-				if body, err = specBody(); err != nil {
-					return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (it cannot be looked for: %v)", errCreateUnknown, err), nil)
-				}
+				cause = r.lookedFor(ctx, api, params, specBody)
 			}
-			if r.Kind.ID.Find == nil || params[r.Kind.ID.Param] != "" || !r.foundFirst(r.withIntent(ctx, obj), api, params, body, &err) {
-				return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (or %s: %s, to leave whatever was made)", errCreateUnknown, AnnDeletionPolicy, DeletionPolicyAbandon), nil)
-			}
+			return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (or %s: %s, to leave whatever was made)", cause, AnnDeletionPolicy, DeletionPolicyAbandon), nil)
 		}
 		if err := del(ctx, api, params, applied(obj), specBody); err != nil {
 			if s := (*settlingErr)(nil); errors.As(err, &s) {
@@ -450,9 +445,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		}
 		params[k.ID.Param] = id
 		adopted = true
-	} else if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" && k.ID.Find != nil && r.foundFirst(ctx, api, params, body, &err) {
-		// Made already, by a create that answered no ID: found, not made again.
-	} else if err != nil {
+	} else if err = r.noneFound(ctx, api, params, body); err != nil {
 		return nil, "", err
 	} else if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" {
 		var resp any
@@ -521,12 +514,12 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		}
 		if id == nil && k.ID.Find != nil {
 			// The create answered no ID (an asynchronous bulk add): find it.
-			got, err := r.found(ctx, api, params, body)
+			got, err := r.foundMade(ctx, api, params, body)
 			if err != nil {
 				return nil, "", err
 			}
 			if got == "" {
-				return nil, "", fmt.Errorf("create: made, but not listed at %s yet: looked for again at the next sync", k.ID.Find.Path)
+				return nil, "", fmt.Errorf("create: made, but not listed at %s yet", k.ID.Find.Path)
 			}
 			id = got
 		}
@@ -812,35 +805,86 @@ func (r *Reconciler) found(ctx context.Context, api *rest.Client, params map[str
 	return ids[0], nil
 }
 
-// foundFirst looks, before a create, for a resource holding what the spec
-// sets (ID.Find). With a create of this object's own outstanding that is what
-// it made, and its ID is taken. With none, it is another's: nothing is
-// created beside it and it is not taken over. False when there is nothing to
-// take (err is set when that stops the create).
-func (r *Reconciler) foundFirst(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any, err *error) bool {
-	id, ferr := r.found(ctx, api, params, body)
-	if ferr == nil && id != "" {
-		ferr = r.othersFound(ctx, id)
-	}
-	if ferr != nil {
-		*err = ferr
-		return false
-	}
-	if id == "" {
-		return false
-	}
-	params[r.Kind.ID.Param] = id
-	return true
-}
-
-// othersFound is the error for a match found when no create of the object's
-// is outstanding; nil when one is.
-func (r *Reconciler) othersFound(ctx context.Context, id string) error {
-	if in := intentFrom(ctx); in != nil && createPending(in.obj) {
+// noneFound looks, before a create, for a resource holding what the spec
+// sets (ID.Find): where there is one, nothing is created beside it and it is
+// not taken over, since holding the same does not show the object made it.
+func (r *Reconciler) noneFound(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) error {
+	k := r.Kind
+	if k.Shape != descriptor.CRUD || k.ID == nil || k.ID.Find == nil || params[k.ID.Param] != "" {
 		return nil
 	}
+	id, err := r.found(ctx, api, params, body)
+	if err != nil || id == "" {
+		return err
+	}
+	if in := intentFrom(ctx); in != nil && createPending(in.obj) {
+		return r.unproven(id)
+	}
 	return fmt.Errorf("a %s holding what the spec sets exists already (%s), and this object has no record of making it: set %s: %q to take it over",
-		r.Kind.Kind, id, AnnAdoptID, id)
+		k.Kind, id, AnnAdoptID, id)
+}
+
+// unproven is the error for a match found while a create of the object's is
+// unresolved: it may be what that create made, or another's.
+func (r *Reconciler) unproven(id string) error {
+	return fmt.Errorf("a %s holding what the spec sets exists (%s), and nothing shows that this object made it: if it did, set %s: %q to take it over; %w",
+		r.Kind.Kind, id, AnnAdoptID, id, errCreateUnknown)
+}
+
+// lookedFor is why an object with an unresolved create is held, with what a
+// lookup shows of it.
+func (r *Reconciler) lookedFor(ctx context.Context, api *rest.Client, params map[string]string, specBody func() (map[string]any, error)) error {
+	body, err := specBody() // what the spec sets, as the create sent it
+	if err == nil {
+		var id string
+		if id, err = r.found(ctx, api, params, body); err == nil && id != "" {
+			return r.unproven(id)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w (looking for it: %v)", errCreateUnknown, err)
+	}
+	return errCreateUnknown
+}
+
+// foundMade is found for a create just accepted that answered no ID: the
+// list may not have it yet, so it is looked for as long as a read that finds
+// nothing is (NotFoundRecheck).
+func (r *Reconciler) foundMade(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) (string, error) {
+	var id string
+	var err error
+	rerr := r.recheck(ctx, func() bool {
+		id, err = r.found(ctx, api, params, body)
+		return err != nil || id != ""
+	})
+	if rerr != nil {
+		return "", rerr
+	}
+	return id, err
+}
+
+// recheck calls done until it says so, with exponential backoff up to
+// NotFoundRecheck (once where that is off).
+func (r *Reconciler) recheck(ctx context.Context, done func() bool) error {
+	if done() || NotFoundRecheck <= 0 {
+		return nil
+	}
+	step := NotFoundRecheck / 15
+	if step < time.Millisecond {
+		step = NotFoundRecheck
+	}
+	for remaining := NotFoundRecheck; remaining > 0; {
+		wait := min(step, remaining)
+		if err := r.wait(ctx, wait); err != nil {
+			return err
+		}
+		if done() {
+			return nil
+		}
+		remaining -= wait
+		step *= 2
+	}
+	return nil
 }
 
 func matchText(m map[string]string) string {
@@ -1846,27 +1890,16 @@ func bodyHash(body map[string]any) string {
 // readRecheck calls read and, on ErrNotFound when NotFoundRecheck > 0, polls
 // with exponential backoff up to NotFoundRecheck before returning ErrNotFound.
 func (r *Reconciler) readRecheck(ctx context.Context, api *rest.Client, path string, params map[string]string) (any, error) {
-	resp, err := r.read(ctx, api, path, params)
-	if !errors.Is(err, rest.ErrNotFound) || NotFoundRecheck <= 0 {
-		return resp, err
-	}
-	step := NotFoundRecheck / 15
-	if step < time.Millisecond {
-		step = NotFoundRecheck
-	}
-	for remaining := NotFoundRecheck; remaining > 0; {
-		wait := min(step, remaining)
-		if err := r.wait(ctx, wait); err != nil {
-			return nil, err
-		}
+	var resp any
+	var err error
+	rerr := r.recheck(ctx, func() bool {
 		resp, err = r.read(ctx, api, path, params)
-		if !errors.Is(err, rest.ErrNotFound) {
-			return resp, err
-		}
-		remaining -= wait
-		step *= 2
+		return !errors.Is(err, rest.ErrNotFound)
+	})
+	if rerr != nil {
+		return nil, rerr
 	}
-	return nil, err
+	return resp, err
 }
 
 // read GETs a resource; with Read.Find it lists and picks the element.

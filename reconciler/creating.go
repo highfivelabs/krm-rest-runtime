@@ -31,8 +31,9 @@ const AnnCreating = "krm.hfl.dev/creating"
 // CreateUnknownReason is Ready's reason while a create's outcome is unknown.
 const CreateUnknownReason = "CreateOutcomeUnknown"
 
-var errCreateUnknown = errors.New("a create was sent and what it made is not recorded, so no second one is sent: " +
-	"set " + AnnAdoptID + " to the ID of what it made, or, if it made nothing, remove the annotation " + AnnCreating)
+var errCreateUnknown = errors.New("a create may have been sent and what it made is not recorded, so no second one is sent: " +
+	"set " + AnnAdoptID + " to the ID of what it made; remove the annotation " + AnnCreating +
+	" only once the vendor shows nothing it made and the request can no longer finish")
 
 // createPending says a create was started for the object and its outcome is
 // not recorded. adopt-id, on an object with no ID yet, answers it.
