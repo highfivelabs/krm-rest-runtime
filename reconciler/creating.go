@@ -14,19 +14,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/highfivelabs/krm-rest-runtime/descriptor"
 	"github.com/highfivelabs/krm-rest-runtime/rest"
 )
 
 // AnnCreating is set by the controller just before it sends a create. Its
-// value is the status.id the object had then (none, before the first), or,
-// with no ID but an adopt-id, "adopt:" and that adopt-id.
+// value is the status.id the object had then (none, before the first), with,
+// where there was an adopt-id too, a line "adopt:" and that adopt-id.
 const AnnCreating = "krm.hfl.dev/creating"
+
+const noteAdopt = "adopt:"
 
 // CreateUnknownReason is Ready's reason while a create's outcome is unknown.
 const CreateUnknownReason = "CreateOutcomeUnknown"
@@ -36,24 +42,88 @@ var errCreateUnknown = errors.New("a create may have been sent and what it made 
 	" only once the vendor shows nothing it made and the request can no longer finish")
 
 // createPending says a create was started for the object and its outcome is
-// not recorded. adopt-id, on an object with no ID yet, answers it.
+// not recorded. adopt-id, on an object with no ID yet, answers it; on one
+// with an ID, takeAnswer does.
 func createPending(obj *unstructured.Unstructured) bool {
 	was, ok := obj.GetAnnotations()[AnnCreating]
 	if !ok {
 		return false
 	}
+	if id, _, _ := unstructured.NestedString(obj.Object, "status", "id"); id != "" {
+		noted, _, _ := strings.Cut(was, "\n")
+		return noted == id
+	}
 	return was == noteOf(obj)
 }
 
-// noteOf is what a create sent now would be noted as. With no ID yet, an
-// adopt-id set or changed after the note was made answers it; one that was
-// already there (a kind that replaces what it adopted) does not.
+// noteOf is what a create sent now would be noted as. An adopt-id set or
+// changed after the note was made answers it; one that was already there (a
+// kind that replaces what it adopted, a rotating token) does not.
 func noteOf(obj *unstructured.Unstructured) string {
 	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
-	if adopt := obj.GetAnnotations()[AnnAdoptID]; id == "" && adopt != "" {
-		return "adopt:" + adopt
+	adopt := obj.GetAnnotations()[AnnAdoptID]
+	switch {
+	case adopt == "":
+		return id
+	case id == "":
+		return noteAdopt + adopt
 	}
-	return id
+	return id + "\n" + noteAdopt + adopt
+}
+
+// answerOf is the adopt-id that answers an unresolved create of an object
+// that has an ID already: one set or changed since the create was noted, and
+// not that ID. "" for none.
+func answerOf(obj *unstructured.Unstructured) string {
+	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
+	adopt := obj.GetAnnotations()[AnnAdoptID]
+	if id == "" || adopt == "" || adopt == id || !createPending(obj) {
+		return ""
+	}
+	if _, was, _ := strings.Cut(obj.GetAnnotations()[AnnCreating], "\n"); was == noteAdopt+adopt {
+		return ""
+	}
+	return adopt
+}
+
+// takeAnswer records the resource adopt-id names as the object's, once it
+// is read to be there. A rotating token's old one is kept with those to
+// retire, and the one taken, whose value was never written, is due to be
+// replaced at once: the old one is deleted only after the next is written.
+func (r *Reconciler) takeAnswer(ctx context.Context, api *rest.Client, obj *unstructured.Unstructured, params map[string]string) error {
+	adopt := answerOf(obj)
+	if adopt == "" || r.Kind.Shape != descriptor.CRUD || r.Kind.ID == nil || r.Kind.SQL != nil {
+		return nil
+	}
+	p := maps.Clone(params)
+	p[r.Kind.ID.Param] = adopt
+	path, err := rest.Expand(r.Kind.Read.Path, p)
+	if err != nil {
+		return err
+	}
+	if _, err := r.readRecheck(ctx, api, path, p); err != nil {
+		return fmt.Errorf("reading what %s names (%s): %w; %w", AnnAdoptID, adopt, err, errCreateUnknown)
+	}
+	status, _, _ := unstructured.NestedMap(obj.Object, "status")
+	if r.Kind.Rotate != nil {
+		_, retired := rotationState(obj)
+		st, _, _ := unstructured.NestedMap(obj.Object, "status", RotationStatus)
+		if st == nil {
+			st = map[string]any{}
+		}
+		setRetired(st, append(retired, params[r.Kind.ID.Param]))
+		st["expiresAt"] = r.clock().Format(time.RFC3339)
+		status[RotationStatus] = st
+	}
+	status["id"] = adopt
+	if err := unstructured.SetNestedMap(obj.Object, status, "status"); err != nil {
+		return err
+	}
+	if err := r.Client.Status().Update(ctx, obj); err != nil {
+		return err
+	}
+	params[r.Kind.ID.Param] = adopt
+	return nil
 }
 
 // intent is one reconcile's note of the create it sends.

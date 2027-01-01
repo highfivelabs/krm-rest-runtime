@@ -219,6 +219,9 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return r.fail(ctx, obj, "InvalidSpec", err, nil)
 	}
+	if err := r.takeAnswer(ctx, api, obj, params); err != nil {
+		return r.fail(ctx, obj, CreateUnknownReason, err, nil)
+	}
 
 	if deleting {
 		if !controllerutil.ContainsFinalizer(obj, r.finalizer()) {

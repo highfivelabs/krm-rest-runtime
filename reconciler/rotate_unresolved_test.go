@@ -8,10 +8,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
@@ -63,5 +66,71 @@ func TestUnrevokedTokenIsNeverForgotten(t *testing.T) {
 				t.Fatalf("the note is gone and retired is %v", retired)
 			}
 		})
+	}
+}
+
+// adopt-id answers an unresolved create of an object that has an ID: a
+// rotating token keeps the old one until a new one is written.
+func TestAdoptIDAnswersARotation(t *testing.T) {
+	k := rotatingToken()
+	live := map[string]bool{}
+	n, lose := 0, false
+	var deleted []string
+	_, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/v1/tokens/")
+		switch r.Method {
+		case "POST":
+			n++
+			made := "t" + string(rune('0'+n))
+			live[made] = true
+			if lose {
+				lose = false
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"`+made+`","token":"glc_`+made+`"}`)
+		case "DELETE":
+			deleted = append(deleted, id)
+			delete(live, id)
+		case "GET":
+			if !live[id] {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"`+id+`"}`)
+		}
+	})
+	r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"region": "us", "name_prefix": "ci", "expire_after": "24h",
+		"early_rotation_window": "1h", "writeSecretRef": map[string]any{"name": "ci-token"}})
+	r.Wait = func(context.Context, time.Duration) error { return nil }
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+	ctx := context.Background()
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	now, lose = now.Add(23*time.Hour+30*time.Minute), true
+	_, _ = r.Reconcile(ctx, req) // t2 is made, and the answer says nothing
+	reannotate(t, c, &k, req, AnnAdoptID, "mistyped")
+	_, _ = r.Reconcile(ctx, req)
+	if _, reason, _ := condOf(objectOf(t, c, &k, req)); reason != CreateUnknownReason || n != 2 || len(deleted) != 0 {
+		t.Fatalf("a mistyped adopt-id: %s, %d made, deleted %v", reason, n, deleted)
+	}
+	reannotate(t, c, &k, req, AnnAdoptID, "t2")
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	obj := objectOf(t, c, &k, req)
+	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
+	_, retired := rotationState(obj)
+	if status, reason, msg := condOf(obj); status != "True" || id != "t3" || len(retired) != 0 || !live["t3"] || len(live) != 1 {
+		t.Fatalf("Ready=%s %s %s: id %s, retired %v, live %v", status, reason, msg, id, retired, live)
+	}
+	// adopt-id is still there: the next rotation is not answered by it.
+	now, lose = now.Add(23*time.Hour+30*time.Minute), true
+	_, _ = r.Reconcile(ctx, req)
+	_, _ = r.Reconcile(ctx, req)
+	if _, reason, _ := condOf(objectOf(t, c, &k, req)); reason != CreateUnknownReason || n != 4 {
+		t.Fatalf("%s, %d made", reason, n)
 	}
 }
