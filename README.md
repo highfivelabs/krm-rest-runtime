@@ -1055,6 +1055,14 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   in its hand-written vendor.go.
 - Errors the API calls the caller's fault (4xx but 429) are not retried
   until the spec changes or the next resync.
+- A create is sent at most once. Before it, the controller sets
+  `krm.hfl.dev/creating` on the object, and removes it when `status.id`
+  records what was made, or when the create was never sent or was refused.
+  Where the outcome is unknown (a timeout, a 5xx, the controller killed in
+  between) the object is `Ready=False` (`CreateOutcomeUnknown`), no second
+  create is sent, and a deletion waits: set `krm.hfl.dev/adopt-id` to what
+  was made, or remove the annotation if nothing was, or delete with
+  `deletion-policy: abandon`. A kind with `id.find` looks for it instead.
 - Four annotations, on any kind, let an object take over a resource that
   exists already, or hand it on, without making or deleting anything (a
   Terraform offramp, or moving a resource between clusters:

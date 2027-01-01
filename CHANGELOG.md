@@ -22,6 +22,10 @@ in the pull requests (#1 to #34).
 
 ### Fixed
 
+- A create whose answer or ID was lost is no longer sent again, which made
+  the resource twice (HFL-1962). The object says `CreateOutcomeUnknown`
+  until someone sets `krm.hfl.dev/adopt-id` or removes
+  `krm.hfl.dev/creating`; deleting it waits too.
 - An example writes `<private-key-pem>` where a spec's sample holds a PEM
   private key, so secret scanners pass on a vendor's generated examples.
 

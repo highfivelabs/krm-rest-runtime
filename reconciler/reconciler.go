@@ -268,6 +268,13 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				return r.delete(ctx, api, params, prev, specBody)
 			}
 		}
+		if r.Kind.Shape == descriptor.CRUD && r.Kind.Create != nil && createPending(obj) {
+			// What the create made, if anything, is not known: look for it
+			// where it can be looked for, else hold the object.
+			if r.Kind.ID.Find == nil || params[r.Kind.ID.Param] != "" || !r.foundFirst(ctx, api, params, map[string]any{}, &err) {
+				return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (or %s: %s, to leave whatever was made)", errCreateUnknown, AnnDeletionPolicy, DeletionPolicyAbandon), nil)
+			}
+		}
 		if err := del(ctx, api, params, applied(obj), specBody); err != nil {
 			if s := (*settlingErr)(nil); errors.As(err, &s) {
 				return r.settling(ctx, obj, params, s, "")
@@ -309,6 +316,7 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
+	ctx = r.withIntent(ctx, obj)
 	var rot *rotation
 	if r.Kind.Rotate != nil {
 		// A token replaced before it expires: whether this sync makes a new one.
@@ -348,6 +356,12 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if s := (*settlingErr)(nil); errors.As(err, &s) {
 		return r.settling(ctx, obj, params, s, hash)
+	}
+	if errors.Is(err, errCreateUnknown) {
+		if _, ferr := r.fail(ctx, obj, CreateUnknownReason, err, nil); ferr != err {
+			return ctrl.Result{}, ferr
+		}
+		return ctrl.Result{RequeueAfter: Resync}, nil
 	}
 	if err != nil {
 		return r.fail(ctx, obj, "SyncFailed", err, params)
@@ -423,7 +437,11 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		return nil, "", err
 	} else if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" {
 		var resp any
+		in := intentFrom(ctx)
 		if k.Create.GraphQL != nil {
+			if err := in.begin(ctx); err != nil {
+				return nil, "", err
+			}
 			resp, err = GraphQLCall(ctx, api, k.Create, params, body)
 		} else {
 			path, perr := rest.Expand(k.Create.Path, params)
@@ -436,9 +454,13 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 				send = k.Rotate.CreateBody(body, rot.spec, rot.now, rot.expires)
 				rot.made = true
 			}
+			if err := in.begin(ctx); err != nil {
+				return nil, "", err
+			}
 			resp, err = api.DoWith(ctx, k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, OpBody(k.Create, send, params, nil)), k.Create.HeadersOf(params))
 		}
 		if err != nil {
+			in.failed(ctx, err)
 			return nil, "", fmt.Errorf("create: %w", err)
 		}
 		// A create that answers an operation (a snapshot made by an action)
@@ -455,6 +477,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 				return nil, "", fmt.Errorf("create: spec lacks a field of the ID %q", k.ID.From)
 			}
 			params[k.ID.Param] = id
+			in.answered()
 			return obs, "created", nil
 		}
 		id := descriptor.Dig(obs, k.ID.From)
@@ -496,6 +519,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 			return nil, "", fmt.Errorf("create: %q is %q, which is not %s", k.ID.From, IDString(id), k.ID.Match)
 		}
 		params[k.ID.Param] = part
+		in.answered()
 		if k.Create.GraphQL != nil && k.Read.GraphQL == nil {
 			// Made over GraphQL, read over REST (a mixed kind): read it back
 			// at once, in the form drift is compared in, and update what
@@ -1691,7 +1715,8 @@ func (r *Reconciler) waitForRef(ctx context.Context, obj *unstructured.Unstructu
 func neverSynced(obj *unstructured.Unstructured) bool {
 	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
 	hash, _, _ := unstructured.NestedString(obj.Object, "status", "appliedHash")
-	return id == "" && hash == ""
+	_, creating := obj.GetAnnotations()[AnnCreating]
+	return id == "" && hash == "" && !creating
 }
 
 // protected holds a protected kind's object that is being deleted without
@@ -1725,6 +1750,7 @@ func (r *Reconciler) writeStatus(ctx context.Context, obj *unstructured.Unstruct
 	if err := r.Client.Status().Update(ctx, obj); err != nil {
 		return err
 	}
+	intentFrom(ctx).recorded(ctx, status)
 	return herr
 }
 

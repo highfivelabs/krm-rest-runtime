@@ -109,6 +109,16 @@ func (v *Vendor) MissingKeys(data map[string][]byte) string {
 // recognizes).
 var ErrNotFound = errors.New("not found")
 
+// ErrNotSent marks an error met before the request left, so that nothing of
+// it was done.
+var ErrNotSent = errors.New("not sent")
+
+// notSent reads as the error it wraps.
+type notSent struct{ error }
+
+func (e notSent) Unwrap() error        { return e.error }
+func (e notSent) Is(target error) bool { return target == ErrNotSent }
+
 // APIError is any other non-2xx response.
 type APIError struct {
 	Status int
@@ -249,36 +259,36 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 	if mp, ok := body.(*MultipartBody); ok {
 		ct, b, err := encodeMultipart(mp.Fields, mp.Files, mp.Directories)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, notSent{err}
 		}
 		rd = bytes.NewReader(b)
 		contentType = ct
 	} else if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, notSent{err}
 		}
 		rd = bytes.NewReader(b)
 		contentType = "application/json"
 	}
 	target, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, notSent{err}
 	}
 	if err := CheckURL(c.Vendor, c.Policy, target); err != nil {
-		return nil, nil, err
+		return nil, nil, notSent{err}
 	}
 	// The wait for the account's rate is not part of the request's
 	// deadline: it ends with the caller's context.
 	acct := c.accountOf()
 	if err := acct.before(ctx, c.Policy); err != nil {
-		return nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
+		return nil, nil, notSent{fmt.Errorf("%s %s: %w", method, path, err)}
 	}
 	ctx, cancel := context.WithTimeout(withScheme(ctx, target.Scheme), c.Policy.Timeout())
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, notSent{err}
 	}
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
@@ -296,7 +306,7 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 	}
 	if c.Vendor.AuthorizeE != nil {
 		if err := c.Vendor.AuthorizeE(req, c.Creds); err != nil {
-			return nil, nil, fmt.Errorf("authorizing: %w", err)
+			return nil, nil, notSent{fmt.Errorf("authorizing: %w", err)}
 		}
 	}
 	resp, err := c.HTTP.Do(req)
