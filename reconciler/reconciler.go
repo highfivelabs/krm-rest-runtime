@@ -112,7 +112,9 @@ const (
 	// Read while status.id is empty: the first reconcile reads the resource
 	// by it, rather than creating one, and records it in status.id. A kind
 	// whose path is all spec fields (an upsert, a settings kind) needs
-	// none: it is read before it is written.
+	// none: it is read before it is written. Set or changed after a create
+	// of unknown outcome, it says which resource that create made
+	// (creating.go).
 	AnnAdoptID = "krm.hfl.dev/adopt-id"
 	// AnnDeletionPolicy says what deleting the object does to the
 	// resource: "abandon" leaves it (the finalizer goes, no delete is
