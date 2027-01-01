@@ -171,6 +171,7 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Client.Get(ctx, req.NamespacedName, obj); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	ctx = withStored(ctx, obj)
 	spec, _, _ := unstructured.NestedMap(obj.Object, "spec")
 	if spec == nil {
 		spec = map[string]any{}
@@ -1857,13 +1858,15 @@ func (r *Reconciler) protected(ctx context.Context, obj *unstructured.Unstructur
 }
 
 // writeStatus writes every status there is, so what must not show in one is
-// taken out here (hide).
+// taken out here (hide), and a condition whose status is unchanged keeps its
+// lastTransitionTime.
 func (r *Reconciler) writeStatus(ctx context.Context, obj *unstructured.Unstructured, status map[string]any) error {
 	_, herr := r.hide(ctx, obj, status)
+	storedFrom(ctx).keepTransitions(status)
 	if err := unstructured.SetNestedField(obj.Object, status, "status"); err != nil {
 		return err
 	}
-	if err := r.Client.Status().Update(ctx, obj); err != nil {
+	if err := r.updateStatus(ctx, obj); err != nil {
 		return err
 	}
 	intentFrom(ctx).recorded(ctx, status)

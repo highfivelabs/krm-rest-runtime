@@ -119,7 +119,7 @@ func (r *Reconciler) takeAnswer(ctx context.Context, api *rest.Client, obj *unst
 	if err := unstructured.SetNestedMap(obj.Object, status, "status"); err != nil {
 		return err
 	}
-	if err := r.Client.Status().Update(ctx, obj); err != nil {
+	if err := r.updateStatus(ctx, obj); err != nil {
 		return err
 	}
 	params[r.Kind.ID.Param] = adopt

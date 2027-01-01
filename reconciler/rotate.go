@@ -163,7 +163,7 @@ func (r *Reconciler) retire(ctx context.Context, api *rest.Client, obj *unstruct
 	if err := unstructured.SetNestedMap(obj.Object, st, "status", RotationStatus); err != nil {
 		return err
 	}
-	if err := r.Client.Status().Update(ctx, obj); err != nil {
+	if err := r.updateStatus(ctx, obj); err != nil {
 		return err
 	}
 	return errors.Join(errs...)
@@ -228,7 +228,7 @@ func (r *Reconciler) revoke(ctx context.Context, api *rest.Client, obj *unstruct
 		obj.Object["status"] = map[string]any{}
 	}
 	_ = unstructured.SetNestedMap(obj.Object, st, "status", RotationStatus)
-	if err := r.Client.Status().Update(ctx, obj); err != nil {
+	if err := r.updateStatus(ctx, obj); err != nil {
 		log.FromContext(ctx).Error(err, "recording a token to retire")
 		if in != nil {
 			in.made = false // no later status write takes the note off
