@@ -6,18 +6,29 @@ package kindtest
 // Promises holds the engine to four promises from outside it, under seeded
 // faults:
 //
-//	converges: once the faults stop, it reaches the spec, then writes nothing;
+//	converges: once the faults stop, it reaches the spec, and in any case it
+//	           writes nothing more;
 //	once:      it never has two of what it made for one object;
 //	own:       it never changes or deletes what it did not make;
-//	says:      Ready is True only where that is so, and otherwise it says why;
-//	           it leaves nothing behind without saying so.
+//	says:      Ready is True only where that is so, each time it is written,
+//	           and otherwise it says why; it leaves nothing behind without
+//	           saying so.
+//
+// A run that ends unresolved (a create of unknown outcome, or another's
+// resource holding the name) is counted apart from one that converges, is
+// allowed only where a fault was played that leads there, and is then handed
+// to a person, who sets krm.hfl.dev/adopt-id to what was made or, where
+// nothing was, removes krm.hfl.dev/creating.
 //
 // The engine runs on a Kubernetes API (an envtest API server where
 // KUBEBUILDER_ASSETS is set, else controller-runtime's fake client) and the
 // fake vendor API. Between any two of its calls, on either side, it can be
-// killed; a call can fail, be refused, be applied with its answer lost, or be
-// applied later than it was sent. A stall is not played apart from these: to the engine it
-// is a lost or a late answer.
+// killed; a call can fail, be refused, be applied with its answer lost or an
+// error (a 5xx on any write, a 4xx on any but a create), or be applied later
+// than it was sent, and another can make a resource like the object's just
+// before its create, which may then fail. A stall is not played apart from these: to the engine it
+// is a lost or a late answer. A 4xx to a create is taken, as HTTP has it, to
+// say that nothing was made.
 //
 // PROMISE_SEEDS sets how many seeds each kind runs, PROMISE_SEED runs one.
 
@@ -31,7 +42,9 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path"
 	"reflect"
 	"slices"
 	"sort"
@@ -76,12 +89,17 @@ func Promises(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[str
 		t.Fatal(err)
 	}
 	var kinds []*descriptor.Kind
+	var not []string
 	for i := range f.Kinds {
 		k := &f.Kinds[i]
-		if k.Shape == descriptor.CRUD && !k.IsDraft() && k.SQL == nil && k.Element == nil && k.Unread == "" &&
-			k.Adopt == nil && k.Rotate == nil && k.Create != nil && k.Create.GraphQL == nil && k.Delete != nil {
+		if why := notPlayed(k); why != "" {
+			not = append(not, k.Kind+"."+k.Group+" ("+why+")")
+		} else {
 			kinds = append(kinds, k)
 		}
+	}
+	if len(not) > 0 {
+		t.Logf("not held to the promises, %d kinds: %s", len(not), strings.Join(not, ", "))
 	}
 	if len(kinds) == 0 {
 		t.Skip("no crud kind to hold to the promises")
@@ -96,7 +114,8 @@ func Promises(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[str
 		t.Run(k.Kind+"."+k.Group, func(t *testing.T) {
 			found := map[string][]int{}
 			detail := map[string]string{}
-			said := map[string]int{}
+			unresolved := map[string]int{}
+			converged, resolved, left, cannot := 0, 0, 0, 0
 			ran, skipped := 0, ""
 			start, calls := time.Now(), 0
 			for seed := first; seed < first+seeds; seed++ {
@@ -113,14 +132,25 @@ func Promises(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[str
 					}
 					found[p] = append(found[p], seed)
 				}
+				switch w.ended {
+				case endConverged:
+					converged++
+				case endResolved:
+					resolved++
+				case endLeft:
+					left++
+				case endCannot:
+					cannot++
+				}
 				if w.said != "" {
-					said[w.said]++
+					unresolved[w.said]++
 				}
 			}
 			if skipped != "" {
-				t.Skip(skipped)
+				t.Skipf("%s.%s is not held to the promises: %s", k.Kind, k.Group, skipped)
 			}
-			t.Logf("%d seeds, %d reconciles in %s; ended not Ready, saying why: %v", ran, calls, time.Since(start).Round(time.Millisecond), said)
+			t.Logf("%d seeds, %d reconciles in %s: %d converged by themselves, %d ask for a change the kind cannot make, %d asked a person and were resolved, %d stay beside another's; not Ready when the faults stopped, by reason: %v",
+				ran, calls, time.Since(start).Round(time.Millisecond), converged, cannot, resolved, left, unresolved)
 			var names []string
 			for p := range found {
 				names = append(names, p)
@@ -132,6 +162,31 @@ func Promises(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[str
 			}
 		})
 	}
+}
+
+// notPlayed is why a kind is not played; "" when it is.
+func notPlayed(k *descriptor.Kind) string {
+	switch {
+	case k.IsDraft():
+		return "a draft"
+	case k.Shape != descriptor.CRUD:
+		return "not a crud kind"
+	case k.SQL != nil:
+		return "SQL"
+	case k.Element != nil:
+		return "an element"
+	case k.Unread != "":
+		return "not read"
+	case k.Adopt != nil:
+		return "adopts"
+	case k.Rotate != nil:
+		return "rotates"
+	case k.Create == nil || k.Delete == nil:
+		return "no create or no delete"
+	case k.Create.GraphQL != nil:
+		return "created over GraphQL"
+	}
+	return ""
 }
 
 func envInt(name string, def int) int {
@@ -221,11 +276,28 @@ type world struct {
 	// keys are the answers given to creates that named an Idempotency-Key.
 	keys map[string]*httptest.ResponseRecorder
 
+	// allowed: a fault was played that may leave the object unresolved.
+	// stranger: another made a resource like the object's during the run;
+	// taken: that resource holds the name the object's create would take.
+	allowed, stranger, taken bool
+
 	reconciles int
 	broken     map[string]string
+	ended      ending
 	said       string
 	trace      []string
 }
+
+// ending is how a run ended.
+type ending int
+
+const (
+	endBroken    ending = iota // a promise broke, or it could not be played
+	endConverged               // it reached the spec, or is gone, by itself
+	endResolved                // unresolved, and then resolved by a person
+	endLeft                    // unresolved: another's resource holds the name
+	endCannot                  // the kind cannot change what was changed
+)
 
 func newWorld(f *descriptor.File, k *descriptor.Kind, vendor *rest.Vendor, hooks []reconciler.Hook, cl *kube, seed int) *world {
 	w := &world{
@@ -296,8 +368,10 @@ func (w *world) k8s(what string, write bool, call func() error) error {
 		kinds = []string{"fail", "lost", "crash-before", "crash-after"}
 	}
 	x := w.fault(kinds...)
+	noted := w.noted()
 	if x != "" {
 		w.note("%s: %s", what, x)
+		defer func() { w.allowed = w.allowed || noted || w.noted() }()
 	}
 	switch x {
 	case "fail":
@@ -315,6 +389,16 @@ func (w *world) k8s(what string, write bool, call func() error) error {
 		return errInjected
 	}
 	return err
+}
+
+// noted: the object says a create of its own is not recorded yet.
+func (w *world) noted() bool {
+	u := w.current()
+	if u == nil {
+		return false
+	}
+	_, ok := u.GetAnnotations()[reconciler.AnnCreating]
+	return ok
 }
 
 func (w *world) name() types.NamespacedName {
@@ -348,7 +432,13 @@ func (w *world) engine() client.WithWatch {
 			return w.k8s("create object", true, func() error { return c.Create(ctx, obj, opts...) })
 		},
 		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			return w.k8s("update "+sub, true, func() error { return c.SubResource(sub).Update(ctx, obj, opts...) })
+			return w.k8s("update "+sub, true, func() error {
+				err := c.SubResource(sub).Update(ctx, obj, opts...)
+				if u, ok := obj.(*unstructured.Unstructured); ok && err == nil {
+					w.holds(u) // what is stored, whether or not the engine hears of it
+				}
+				return err
+			})
 		},
 	})
 }
@@ -363,17 +453,34 @@ func (w *world) serve(rw http.ResponseWriter, req *http.Request) {
 	if w.dead {
 		drop()
 	}
+	creating := req.Method == http.MethodPost && w.noted()
 	kinds := []string{"fail", "refuse", "crash-before"}
 	if write {
-		kinds = []string{"fail", "refuse", "lost", "late", "crash-before", "crash-after"}
+		kinds = []string{"fail", "refuse", "lost", "late", "crash-before", "crash-after", "applied-fail"}
+		if creating {
+			kinds = append(kinds, "stranger")
+		} else {
+			kinds = append(kinds, "applied-refuse")
+		}
 	}
 	x := w.fault(kinds...)
 	if x != "" {
+		w.allowed = w.allowed || creating && x != "refuse" || w.noted()
 		w.note("%s %s: %s", req.Method, req.URL.Path, x)
 	} else if write {
 		w.note("%s %s", req.Method, req.URL.Path)
 	}
-	if write {
+	if x == "stranger" {
+		// Another makes one first; its own create may then not get there.
+		w.another(req, body)
+		if w.rng.IntN(2) == 0 {
+			w.note("and %s %s: fail", req.Method, req.URL.Path)
+			x = "fail"
+		}
+	}
+	// A create refused because another's resource has the name changes
+	// nothing, and is tried again for as long as it has it.
+	if write && (!w.taken || req.Method != http.MethodPost) {
 		w.writes++
 	}
 	switch x {
@@ -397,6 +504,12 @@ func (w *world) serve(rw http.ResponseWriter, req *http.Request) {
 	rec := httptest.NewRecorder()
 	w.apply(rec, req, body)
 	switch x {
+	case "applied-fail":
+		http.Error(rw, `{"message":"injected"}`, http.StatusInternalServerError)
+		return
+	case "applied-refuse":
+		http.Error(rw, `{"message":"injected"}`, http.StatusUnprocessableEntity)
+		return
 	case "lost":
 		drop()
 	case "crash-after":
@@ -438,7 +551,45 @@ func (w *world) apply(rw http.ResponseWriter, req *http.Request, body []byte) {
 	w.applyOnce(rw, req, body)
 }
 
+// another has someone else make the resource req would, just before it.
+func (w *world) another(req *http.Request, body []byte) {
+	if w.stranger || len(w.live()) > 0 {
+		return
+	}
+	w.stranger = true
+	before := w.api.Paths()
+	theirs := req.Clone(context.Background())
+	theirs.Header.Del("Idempotency-Key")
+	theirs.Body = io.NopCloser(bytes.NewReader(body))
+	theirs.ContentLength = int64(len(body))
+	w.api.ServeHTTP(httptest.NewRecorder(), theirs)
+	for _, p := range w.api.Paths() {
+		if !slices.Contains(before, p) {
+			v, _ := w.api.Get(p)
+			w.foreign[p] = normal(v)
+			w.taken = w.named()
+		}
+	}
+}
+
+// named: the spec names the resource, so that there is one of a name.
+func (w *world) named() bool {
+	if w.k.ID.IsTemplate() {
+		return true
+	}
+	for _, f := range []string{idFrom(w.k), idParam(w.k)} {
+		if _, ok := w.k.Sample[f]; ok && !inPath(w.k, f) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *world) applyOnce(rw http.ResponseWriter, req *http.Request, body []byte) {
+	if w.taken && req.Method == http.MethodPost && w.noted() {
+		http.Error(rw, `{"message":"the name is taken"}`, http.StatusConflict)
+		return
+	}
 	before := w.api.Paths()
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	req.ContentLength = int64(len(body))
@@ -588,7 +739,7 @@ func (w *world) run() string {
 	if len(w.foreign) != 1 {
 		return fmt.Sprintf("its sample makes %d resources on the fake", len(w.foreign))
 	}
-	w.made, w.trace, w.reconciles, w.writes, w.keys = map[string]bool{}, nil, 0, 0, nil
+	w.made, w.trace, w.reconciles, w.writes, w.keys, w.broken = map[string]bool{}, nil, 0, 0, nil, map[string]string{}
 	got.SetFinalizers(nil)
 	must(w.raw.Update(ctx, got))
 	if err := w.raw.Delete(ctx, got); err != nil && !apierrors.IsNotFound(err) {
@@ -633,39 +784,180 @@ func (w *world) run() string {
 	for range calmRounds {
 		r = w.reconcile(r)
 	}
+	w.end(r, field)
+	return ""
+}
+
+// settle reconciles on, and answers whether nothing more was written.
+func (w *world) settle(r *reconciler.Reconciler) (*reconciler.Reconciler, bool) {
+	for range calmRounds {
+		r = w.reconcile(r)
+	}
+	before := w.writes
+	for range 3 {
+		r = w.reconcile(r)
+	}
+	return r, w.writes == before
+}
+
+// end judges where the run ended once the faults stopped.
+func (w *world) end(r *reconciler.Reconciler, field string) {
 	before := w.writes
 	for range 3 {
 		r = w.reconcile(r)
 	}
 	quiet := w.writes == before
-
-	u, live := w.current(), w.live()
-	if u == nil {
-		if len(live) > 0 && w.k.Stays == "" {
-			w.breaks("says", "the object is gone, and %v, which it made, is left", live)
+	done := func() bool {
+		u, live := w.current(), w.live()
+		if u == nil {
+			if len(live) > 0 && w.k.Stays == "" {
+				w.breaks("says", "the object is gone, and %v, which it made, is left", live)
+			}
+			return true
 		}
-		return ""
+		if status, _, _ := ready(u); status != "True" {
+			return false
+		}
+		w.holds(u)
+		return true
 	}
-	status, reason, msg := ready(u)
-	switch {
-	case !quiet && (status == "True" || reason == ""):
-		w.breaks("converges", "still writing after the faults stopped (Ready=%s %s %s)", status, reason, msg)
-	case status == "True" && u.GetDeletionTimestamp() != nil:
-		w.breaks("says", "being deleted, and Ready is True")
-	case status == "True" && len(live) != 1:
-		w.breaks("says", "Ready is True with %d resources of its making: %v", len(live), live)
-	case status == "True" && field != "":
-		v, _ := w.api.Get(live[0])
-		want, _, _ := unstructured.NestedString(u.Object, "spec", field)
-		if text, _ := json.Marshal(v); !strings.Contains(string(text), strconv.Quote(want)) {
-			w.breaks("converges", "Ready is True, and %s does not hold spec.%s=%q: %s", live[0], field, want, text)
+	quietly := func() {
+		if !quiet {
+			status, reason, msg := "", "", ""
+			if u := w.current(); u != nil {
+				status, reason, msg = ready(u)
+			}
+			w.breaks("converges", "still writing after the faults stopped (Ready=%s %s %s)", status, reason, msg)
 		}
-	case status != "True" && (status != "False" || msg == ""):
+	}
+	quietly()
+	if done() {
+		if len(w.broken) == 0 {
+			w.ended = endConverged
+		}
+		return
+	}
+	status, reason, msg := ready(w.current())
+	if status != "False" || msg == "" {
 		w.breaks("says", "not Ready, and no condition says why")
-	case status != "True":
-		w.said = reason
+		return
 	}
-	return ""
+	w.said = reason
+	// What ends it short of the spec: another's resource holds what the spec
+	// sets, the kind cannot change what was changed, its deletion waits to
+	// be meant, or a create is unresolved, which only some faults lead to.
+	cannot := func(reason, msg string) bool {
+		return reason == "SyncFailed" && w.k.Update == nil && strings.Contains(msg, "cannot be updated in place")
+	}
+	another := w.taken && strings.Contains(msg, "HTTP 409")
+	for p := range w.foreign {
+		another = another || strings.Contains(msg, "exists already ("+path.Base(p)+")")
+	}
+	switch {
+	case another:
+	case reason == "DeletionProtected" && w.k.Protect != "":
+	case cannot(reason, msg):
+		if len(w.broken) == 0 {
+			w.ended = endCannot
+		}
+		return
+	case reason == reconciler.CreateUnknownReason && w.allowed:
+	default:
+		w.breaks("converges", "did not reach the spec, and no fault played leads there: %s: %s", reason, msg)
+		return
+	}
+	w.person()
+	r, quiet = w.settle(r)
+	quietly()
+	if done() {
+		if len(w.broken) == 0 {
+			w.ended = endResolved
+		}
+		return
+	}
+	_, reason, msg = ready(w.current())
+	ended := endLeft
+	switch {
+	case cannot(reason, msg):
+		ended = endCannot // resolved, and then the change it asks for
+	case !another && !w.stranger || len(w.live()) > 0:
+		w.breaks("converges", "a person could not resolve it: %s: %s", reason, msg)
+	}
+	if len(w.broken) == 0 {
+		w.ended = ended
+	}
+}
+
+// person answers an unresolved create as its message says to: adopt-id names
+// what was made, and where nothing was, the note is removed.
+func (w *world) person() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	u, live := w.current(), w.live()
+	ann := u.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	if _, reason, _ := ready(u); reason == "DeletionProtected" {
+		w.note("a person means the deletion")
+		ann[reconciler.AnnDeletionPolicy] = reconciler.DeletionPolicyDelete
+	}
+	switch len(live) {
+	case 0:
+		w.note("a person removes the note")
+		delete(ann, reconciler.AnnCreating)
+	case 1:
+		id, err := url.PathUnescape(path.Base(live[0]))
+		if err != nil {
+			id = path.Base(live[0])
+		}
+		w.note("a person sets adopt-id %s", id)
+		ann[reconciler.AnnAdoptID] = id
+	}
+	u.SetAnnotations(ann)
+	if err := w.raw.Update(context.Background(), u); err != nil {
+		panic(fmt.Sprintf("a person's edit: %v", err))
+	}
+}
+
+// holds checks a Ready that is True against the vendor as it is now: one
+// resource of the object's making, holding each field of the spec where the
+// spec has it.
+func (w *world) holds(u *unstructured.Unstructured) {
+	if status, _, _ := ready(u); status != "True" {
+		return
+	}
+	if u.GetDeletionTimestamp() != nil {
+		w.breaks("says", "being deleted, and Ready is True")
+		return
+	}
+	live := w.live()
+	if len(live) != 1 {
+		w.breaks("says", "Ready is True with %d resources of its making: %v", len(live), live)
+		return
+	}
+	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
+	have, _ := w.api.Get(live[0])
+	for f, want := range bodyOf(w.k, spec) {
+		if !w.k.IsWriteOnly(f) && !covers(normal(have[f]), normal(want)) {
+			w.breaks("says", "Ready is True, and %s has %s %v where spec.%s is %v", live[0], f, have[f], f, want)
+		}
+	}
+}
+
+// covers: have holds all that want sets, each at its own place.
+func covers(have, want any) bool {
+	m, ok := want.(map[string]any)
+	if !ok {
+		return reflect.DeepEqual(have, want)
+	}
+	h, ok := have.(map[string]any)
+	for f, v := range m {
+		if !ok || !covers(h[f], v) {
+			return false
+		}
+	}
+	return ok
 }
 
 func idFrom(k *descriptor.Kind) string {
