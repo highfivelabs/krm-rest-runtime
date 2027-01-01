@@ -32,11 +32,13 @@ in the pull requests (#1 to #34).
   `krm.hfl.dev/creating` once the vendor shows nothing and the request can no
   longer finish; deleting it waits too. `adopt-id` also answers this for an
   object that has a `status.id`, as a rotating token does.
-- At the change of version: an object with no `status.id` carries no note from
-  an older version, so look for its resource at the vendor before upgrading,
-  and set `krm.hfl.dev/adopt-id` on the object where there is one. Resolve
-  objects that say `CreateOutcomeUnknown` before downgrading: an older version
-  does not read `krm.hfl.dev/creating`.
+- At the change of version, stop the old controller first and let requests in
+  flight end. Then, before starting the new one, look at the vendor for the
+  resource of each object with no `status.id`, of each unfinished rotation,
+  and of each object that carries `krm.hfl.dev/creating`; where there is one,
+  set `krm.hfl.dev/adopt-id` on its object. An older version writes no note
+  of a create, and does not read one, so resolve objects that say
+  `CreateOutcomeUnknown` before downgrading.
 - More ways a second resource was made, or another's deleted (HFL-1962): a
   503 with `Retry-After`, a POST answered with a redirect, a dial that fails
   after a request was written and any GraphQL error of a mutation that ran
@@ -45,6 +47,8 @@ in the pull requests (#1 to #34).
   written to its Secret is revoked, or recorded to be deleted first; a list
   with more pages than are followed is an error, not "gone"; and a deletion
   looks for what the spec sets.
+- A create is no longer sent again through a 307 or 308 redirect, and one the
+  API accepted without an ID no longer takes a match that may be another's.
 - A sync that changes nothing writes no status, and a condition's
   `lastTransitionTime` moves only when its status does.
 
@@ -53,8 +57,15 @@ in the pull requests (#1 to #34).
 
 ### Changed
 
-- `rest.GraphQLError.Partial` is now `NotRun`: the answer carried no data, so
-  nothing ran. Code that reads `Partial` has to read `NotRun` instead.
+- `rest.GraphQLError.NotRun` is new: the answer carried no data at all, so
+  nothing ran. No release had the `Partial` field of earlier commits, and
+  `NotRun` is not that field renamed or inverted: code built on such a commit
+  has to be rethought.
+- A kind with `id.find` whose create answers no ID now waits for
+  `krm.hfl.dev/adopt-id` unless `id.find.unique` names where the vendor says
+  it holds no two alike. Add it where the vendor does.
+- A GraphQL create whose mutation ran and answered an error is sent again only
+  where the operation declares `refusals`.
 
 ## [0.33.0] - 2026-12-23
 
