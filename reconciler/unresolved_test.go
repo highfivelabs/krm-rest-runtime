@@ -226,3 +226,128 @@ func TestDeletionRecordsTheUniqueMatchFirst(t *testing.T) {
 		t.Fatalf("%v, recorded %q", sent.n, recorded)
 	}
 }
+
+// An adopt-id that no read has confirmed is never recorded, whatever the
+// read's error, in observe mode too: a later "not found" would else read as
+// the object's own resource gone, and make it again.
+func TestUnreadAdoptIDIsNeverRecorded(t *testing.T) {
+	for _, policy := range []string{"", PolicyObserve} {
+		k := item()
+		status := http.StatusInternalServerError
+		sent, srv := counting(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+		r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"name": "a"})
+		annotateAll(t, c, &k, req, map[string]string{AnnAdoptID: "x9", AnnReconcilePolicy: policy})
+		for _, status = range []int{500, 404, 404} {
+			_, _ = r.Reconcile(context.Background(), req)
+			if id, _, _ := unstructured.NestedString(objectOf(t, c, &k, req).Object, "status", "id"); id != "" {
+				t.Fatalf("%q after %d: status.id %q", policy, status, id)
+			}
+		}
+		if sent.n["POST"] != 0 {
+			t.Errorf("%q: %v", policy, sent.n)
+		}
+	}
+}
+
+// Observing a kind with id.find records no match, and ends no unresolved
+// create.
+func TestObserveRecordsNoMatch(t *testing.T) {
+	k := foundItem()
+	sent, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/items" {
+			_, _ = io.WriteString(w, `{"items":[{"id":"x1","name":"a"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"x1","name":"a"}`)
+	})
+	r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"name": "a"})
+	ctx := context.Background()
+	annotateAll(t, c, &k, req, map[string]string{AnnReconcilePolicy: PolicyObserve, AnnCreating: ""})
+	_, _ = r.Reconcile(ctx, req)
+	obj := objectOf(t, c, &k, req)
+	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
+	status, _, msg := condOf(obj)
+	if id != "" || status != "True" || !strings.Contains(msg, AnnAdoptID+`: "x1"`) {
+		t.Fatalf("observed: id %q, Ready=%s: %s", id, status, msg)
+	}
+	obj = objectOf(t, c, &k, req)
+	ann := obj.GetAnnotations()
+	delete(ann, AnnReconcilePolicy)
+	obj.SetAnnotations(ann)
+	if err := c.Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r.Reconcile(ctx, req)
+	obj = objectOf(t, c, &k, req)
+	if _, noted := obj.GetAnnotations()[AnnCreating]; !noted || sent.n["POST"] != 0 || sent.n["DELETE"] != 0 {
+		t.Fatalf("managed: noted %v, %v", noted, sent.n)
+	}
+}
+
+// Deleting an object with an unresolved create reads what adopt-id names
+// first: a mistyped one would be "deleted" by a 404.
+func TestDeletionReadsTheAdoptIDFirst(t *testing.T) {
+	k := item()
+	sent, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/items/x1" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"name": "a"})
+	ctx := context.Background()
+	annotateAll(t, c, &k, req, map[string]string{AnnCreating: "", AnnAdoptID: "x11"})
+	obj := objectOf(t, c, &k, req)
+	obj.SetFinalizers([]string{r.finalizer()})
+	if err := c.Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r.Reconcile(ctx, req)
+	obj = objectOf(t, c, &k, req) // still there
+	if _, reason, _ := condOf(obj); reason != CreateUnknownReason || sent.n["DELETE"] != 0 {
+		t.Fatalf("mistyped: %s, %v", reason, sent.n)
+	}
+	annotateAll(t, c, &k, req, map[string]string{AnnCreating: "", AnnAdoptID: "x1"})
+	if _, err := r.Reconcile(ctx, req); err != nil || sent.n["DELETE"] != 1 {
+		t.Fatalf("right: %v %v", err, sent.n)
+	}
+}
+
+// An accepted create is noted before its operation is awaited, so that one
+// outlasting the wait is still taken; a failed operation takes the note back.
+func TestAcceptedIsNotedBeforeTheAwait(t *testing.T) {
+	for end, accepted := range map[string]bool{"running": true, "errored": false} {
+		k := foundItem()
+		k.ID.Find.Unique = "the API's documentation"
+		k.Create.Await = &descriptor.Await{ID: "action", Path: "/actions/{id}", Status: "status", Done: []string{"done"}, Failed: []string{"errored"}, Timeout: 1}
+		_, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "POST":
+				_, _ = io.WriteString(w, `{"action":"a1"}`)
+			case r.URL.Path == "/items":
+				_, _ = io.WriteString(w, `{"items":[]}`)
+			default:
+				_, _ = io.WriteString(w, `{"status":"`+end+`"}`)
+			}
+		})
+		r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"name": "a"})
+		r.Wait = func(context.Context, time.Duration) error { return nil }
+		_, _ = r.Reconcile(context.Background(), req)
+		ann := objectOf(t, c, &k, req).GetAnnotations()
+		_, noted := ann[AnnCreating]
+		if _, ok := ann[AnnAccepted]; ok != accepted || !noted {
+			t.Errorf("%s: %v", end, ann)
+		}
+	}
+}
+
+func annotateAll(t *testing.T, c client.Client, k *descriptor.Kind, req ctrl.Request, set map[string]string) {
+	t.Helper()
+	for name, value := range set {
+		if value != "" || name == AnnCreating {
+			reannotate(t, c, k, req, name, value)
+		}
+	}
+}

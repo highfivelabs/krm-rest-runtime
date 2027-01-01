@@ -131,6 +131,43 @@ func (r *Reconciler) takeAnswer(ctx context.Context, api *rest.Client, obj *unst
 	return nil
 }
 
+// takeBeforeDelete is takeAnswer for an object being deleted whose create is
+// unresolved and that has no ID yet: a delete of a mistyped adopt-id answers
+// "not found", which would count as done and leave what was made.
+func (r *Reconciler) takeBeforeDelete(ctx context.Context, api *rest.Client, obj *unstructured.Unstructured, params map[string]string) error {
+	_, noted := obj.GetAnnotations()[AnnCreating]
+	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
+	adopt := obj.GetAnnotations()[AnnAdoptID]
+	if !noted || id != "" || adopt == "" || createPending(obj) ||
+		r.Kind.Shape != descriptor.CRUD || r.Kind.Create == nil || r.Kind.ID == nil || r.Kind.SQL != nil {
+		return nil
+	}
+	path, err := rest.Expand(r.Kind.Read.Path, params)
+	if err != nil {
+		return err
+	}
+	if _, err := r.readRecheck(ctx, api, path, params); err != nil {
+		return fmt.Errorf("reading what %s names (%s): %w; %w", AnnAdoptID, adopt, err, errCreateUnknown)
+	}
+	status, _, _ := unstructured.NestedMap(obj.Object, "status")
+	if status == nil {
+		status = map[string]any{}
+	}
+	status["id"] = adopt
+	// Recorded before the delete, so that a retry knows what is gone.
+	return r.writeStatus(ctx, obj, status)
+}
+
+// statusID is the ID a status may record of params: "" for an adopt-id that
+// no read has confirmed, which is no record of anything (the next sync would
+// take it for the object's own, now gone, and make another).
+func statusID(obj *unstructured.Unstructured, id string) string {
+	if was, _, _ := unstructured.NestedString(obj.Object, "status", "id"); was == "" && id == obj.GetAnnotations()[AnnAdoptID] {
+		return ""
+	}
+	return id
+}
+
 // intent is one reconcile's note of the create it sends.
 type intent struct {
 	r    *Reconciler
@@ -193,10 +230,29 @@ func (in *intent) accepted(ctx context.Context) {
 		return
 	}
 	ann := in.obj.GetAnnotations()
+	if _, ok := ann[AnnAccepted]; ok {
+		return
+	}
 	ann[AnnAccepted] = "true"
 	in.obj.SetAnnotations(ann)
 	if err := in.r.Client.Update(ctx, in.obj); err != nil {
 		log.FromContext(ctx).Error(err, "setting "+AnnAccepted)
+	}
+}
+
+// unaccepted takes that record back: the operation the create started failed.
+func (in *intent) unaccepted(ctx context.Context) {
+	if in == nil {
+		return
+	}
+	ann := in.obj.GetAnnotations()
+	if _, ok := ann[AnnAccepted]; !ok {
+		return
+	}
+	delete(ann, AnnAccepted)
+	in.obj.SetAnnotations(ann)
+	if err := in.r.Client.Update(ctx, in.obj); err != nil {
+		log.FromContext(ctx).Error(err, "removing "+AnnAccepted)
 	}
 }
 

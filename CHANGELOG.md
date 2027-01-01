@@ -55,6 +55,10 @@ in the pull requests (#1 to #34).
   looks for what the spec sets.
 - A create is no longer sent again through a 307 or 308 redirect, and one the
   API accepted without an ID no longer takes a match that may be another's.
+- A `krm.hfl.dev/adopt-id` that no read has confirmed is never recorded in
+  `status.id`, whatever the read's error, in observe mode too; observing a
+  kind with `id.find` records no match; deleting an object with an unresolved
+  create reads what `adopt-id` names before deleting it.
 - A sync that changes nothing writes no status, and a condition's
   `lastTransitionTime` moves only when its status does.
 
@@ -63,6 +67,10 @@ in the pull requests (#1 to #34).
 
 ### Changed
 
+- An object is no longer queued by an update that changes only its status or
+  what the controller itself writes on it. What is waited for is asked for
+  again by the reconcile, and a resource just created is looked at again
+  within seconds.
 - `rest.GraphQLError.NotRun` is new: the answer carried no data at all, so
   nothing ran. No release had the `Partial` field of earlier commits, and
   `NotRun` is not that field renamed or inverted: code built on such a commit

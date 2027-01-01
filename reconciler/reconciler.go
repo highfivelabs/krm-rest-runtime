@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -152,7 +153,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(r.Kind.GVK())
-	return ctrl.NewControllerManagedBy(mgr).For(u).Named(strings.ToLower(r.Kind.Kind + "." + r.Kind.Group)).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(u, builder.WithPredicates(r.events())).Named(strings.ToLower(r.Kind.Kind + "." + r.Kind.Group)).Complete(r)
 }
 
 // Reconcile drives one object toward its spec. The error it returns is
@@ -229,6 +230,9 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if deleting {
 		if !controllerutil.ContainsFinalizer(obj, r.finalizer()) {
 			return ctrl.Result{}, nil
+		}
+		if err := r.takeBeforeDelete(ctx, api, obj, params); err != nil {
+			return r.fail(ctx, obj, CreateUnknownReason, err, nil)
 		}
 		if r.Kind.Protect != "" && obj.GetAnnotations()[AnnDeletionPolicy] != DeletionPolicyDelete && !neverSynced(obj) {
 			return r.protected(ctx, obj, params)
@@ -383,9 +387,6 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if s := (*settlingErr)(nil); errors.As(err, &s) {
 		return r.settling(ctx, obj, params, s, hash)
 	}
-	if errors.Is(err, errAdoptNotThere) {
-		delete(params, r.Kind.ID.Param)
-	}
 	if errors.Is(err, errCreateUnknown) {
 		if _, ferr := r.fail(ctx, obj, CreateUnknownReason, err, nil); ferr != err {
 			return ctrl.Result{}, ferr
@@ -443,12 +444,22 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{RequeueAfter: rotationRequeue(obj, r.clock())}, nil
 	}
-	return ctrl.Result{RequeueAfter: resyncAfter()}, r.ready(ctx, obj, params, observed, action, hash)
+	again := resyncAfter()
+	if action == "created" || action == "replaced" {
+		// Looked at again soon: what the create did not take, an update does.
+		again = min(RefRetry, again)
+	}
+	return ctrl.Result{RequeueAfter: again}, r.ready(ctx, obj, params, observed, action, hash)
 }
 
-// errAdoptNotThere: what adopt-id names is not there. Its ID is not kept in
-// the status, or the next sync would take it for one the object made and is
-// now gone, and make another.
+// errOperationFailed marks an awaited operation that ended in failure.
+var errOperationFailed = silentError{}
+
+type silentError struct{}
+
+func (silentError) Error() string { return "" }
+
+// errAdoptNotThere: what adopt-id names is not there.
 var errAdoptNotThere = errors.New("not there")
 
 // sync creates, updates or leaves the resource, and returns what the API
@@ -500,7 +511,16 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		}
 		// A create that answers an operation (a snapshot made by an action)
 		// is done when the operation is: only then is it looked for.
+		// Noted first where the lookup is unique: an await that times out,
+		// or is cut by a restart, then still takes its match.
+		unique := k.ID.Find != nil && k.ID.Find.Unique != ""
+		if unique && k.Create.Await != nil {
+			in.accepted(ctx)
+		}
 		if err := r.await(ctx, api, k.Create, resp); err != nil {
+			if errors.Is(err, errOperationFailed) {
+				in.unaccepted(ctx) // what matches later is not its doing
+			}
 			return nil, "", fmt.Errorf("create: %w", err)
 		}
 		resp = Answer(k, k.Create, resp)
@@ -1022,7 +1042,7 @@ func (r *Reconciler) await(ctx context.Context, api *rest.Client, op *descriptor
 		case a.Is(a.Done, status):
 			return nil
 		case a.Is(a.Failed, status):
-			return fmt.Errorf("%s ended %s", path, status)
+			return fmt.Errorf("%s ended %s%w", path, status, errOperationFailed)
 		}
 	}
 	return fmt.Errorf("%s still %q after %ds: looked at again at the next sync", path, status, a.TimeoutSeconds())
@@ -1790,10 +1810,10 @@ func (r *Reconciler) fail(ctx context.Context, obj *unstructured.Unstructured, r
 	if status == nil {
 		status = map[string]any{}
 	}
-	if params != nil && r.Kind.ID != nil && params[r.Kind.ID.Param] != "" {
+	if params != nil && r.Kind.ID != nil && statusID(obj, params[r.Kind.ID.Param]) != "" {
 		status["id"] = params[r.Kind.ID.Param]
 	}
-	if params != nil && r.Kind.SQL != nil && params[sqlIDKey] != "" {
+	if params != nil && r.Kind.SQL != nil && statusID(obj, params[sqlIDKey]) != "" {
 		status["id"] = params[sqlIDKey]
 	}
 	status["observedGeneration"] = obj.GetGeneration()
@@ -1875,7 +1895,7 @@ func (r *Reconciler) protected(ctx context.Context, obj *unstructured.Unstructur
 	if status == nil {
 		status = map[string]any{}
 	}
-	if r.Kind.ID != nil && params[r.Kind.ID.Param] != "" {
+	if r.Kind.ID != nil && statusID(obj, params[r.Kind.ID.Param]) != "" {
 		status["id"] = params[r.Kind.ID.Param]
 	}
 	msg := fmt.Sprintf("deletion protection: %s Annotate %s: %s to delete it, or %s: abandon to leave it as it is.",

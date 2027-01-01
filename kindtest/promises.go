@@ -14,6 +14,10 @@ package kindtest
 //	           and otherwise it says why; it leaves nothing behind without
 //	           saying so.
 //
+// Reconcile is called directly and no watch events are delivered, so what a
+// write of the controller's own queues is not covered here: the reconciler's
+// TestOwnWritesDoNotRequeue runs that.
+//
 // Not covered: kinds not played (named in the output), GraphQL creates and
 // rotating tokens among them; repeated creates a taken name refuses, writes
 // to Kubernetes, how long a vendor keeps an Idempotency-Key, stale reads and
