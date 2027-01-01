@@ -17,9 +17,10 @@ import (
 type GraphQLError struct {
 	Operation string
 	Messages  []string
-	// Partial: the answer carries the result too, so what was asked may
-	// have been done.
-	Partial bool
+	// NotRun: the answer has no data at all, which says the request was
+	// refused before anything ran (a parse or validation error). With it,
+	// even null, what was asked may have been done.
+	NotRun bool
 }
 
 func (e *GraphQLError) Error() string {
@@ -69,12 +70,10 @@ func (c *Client) GraphQL(ctx context.Context, endpoint string, req map[string]an
 			b, _ := json.Marshal(resp)
 			notFound = c.Vendor.NotFound(http.StatusOK, b)
 		}
+		_, ran := resp["data"]
+		gerr.NotRun = !ran
 		if notFound {
-			return nil, ErrNotFound
-		}
-		data, _ := resp["data"].(map[string]any)
-		for _, v := range data {
-			gerr.Partial = gerr.Partial || v != nil
+			return nil, fmt.Errorf("%w (%w)", ErrNotFound, gerr)
 		}
 		return nil, gerr
 	}

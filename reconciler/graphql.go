@@ -30,16 +30,16 @@ func GraphQLCall(ctx context.Context, api *rest.Client, op *descriptor.Op, param
 	}
 	if g.Errors != "" {
 		if errs, _ := descriptor.Dig(data, g.Errors).([]any); len(errs) > 0 {
+			gerr := &rest.GraphQLError{Operation: g.Operation}
+			for _, e := range errs {
+				gerr.Messages = append(gerr.Messages, fmt.Sprint(e))
+			}
 			if nf := api.Vendor.NotFound; nf != nil {
 				// What the vendor words as gone (GitLab's "Policy project
 				// doesn't exist" to an unassign) is gone.
 				if b, _ := json.Marshal(map[string]any{"errors": errs}); nf(http.StatusOK, b) {
-					return nil, rest.ErrNotFound
+					return nil, fmt.Errorf("%w (%w)", rest.ErrNotFound, gerr)
 				}
-			}
-			gerr := &rest.GraphQLError{Operation: g.Operation, Partial: g.Result != "" && descriptor.Dig(data, g.Result) != nil}
-			for _, e := range errs {
-				gerr.Messages = append(gerr.Messages, fmt.Sprint(e))
 			}
 			return nil, gerr
 		}

@@ -129,16 +129,19 @@ func (in *intent) recorded(ctx context.Context, status map[string]any) {
 }
 
 // failed takes the note off where the create is known to have done nothing:
-// it was never sent, or the API refused it.
+// it was never sent, or the API refused it before acting on it.
 func (in *intent) failed(ctx context.Context, err error) {
 	var api *rest.APIError
 	var limited *rest.RateLimitedError
 	var gql *rest.GraphQLError
 	var op *net.OpError
+	if errors.As(err, &gql) && !gql.NotRun {
+		return // the mutation ran: its errors, "not found" included, may follow what it did
+	}
 	switch {
 	case errors.Is(err, rest.ErrNotSent), errors.Is(err, rest.ErrNotFound),
 		errors.As(err, &limited) && (limited.API == nil || limited.API.Status < 500),
-		errors.As(err, &gql) && !gql.Partial,
+		gql != nil,
 		errors.As(err, &op) && op.Op == "dial",
 		errors.As(err, &api) && api.Status >= 400 && api.Status < 500 && api.Status != http.StatusRequestTimeout:
 		in.end(ctx)
