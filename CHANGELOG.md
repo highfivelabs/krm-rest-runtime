@@ -64,6 +64,8 @@ in the pull requests (#1 to #34).
 - A kind with `id.find` whose create answers no ID now waits for
   `krm.hfl.dev/adopt-id` unless `id.find.unique` names where the vendor says
   it holds no two alike. Add it where the vendor does.
+  Where it does not, rehearsal cassettes recorded before have to be recorded
+  again.
 - A GraphQL create whose mutation ran and answered an error is sent again only
   where the operation declares `refusals`.
 
