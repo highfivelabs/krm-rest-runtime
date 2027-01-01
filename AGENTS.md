@@ -7,10 +7,9 @@ push: a local pass means the same checks. Add new checks to `hack/ci.sh`;
 the `hfl-*.yml` workflows and `.github/dependabot.yml` are rendered by
 krm-ci (`task krm:sync` there), so don't edit them here.
 
-Claude reviews each pull request (`hfl/security-review`, and an advisory
-first pass in one comment): members' on push, anyone else's once a
-maintainer comments `/review`. `live-rerecord.yml` is the vendor
-repositories' re-record, which their `live.yml` calls; it is not run here.
+No workflow here holds a cloud, vendor or model credential (HFL-1961): code
+review is run from outside GitHub, and a person starts live tests
+(docs/live.md).
 
 <!-- HFL-WORKSPACE: BEGIN (generated from highfivelabs/workspace sync/blocks/public-krm.md by bin/sync-agents; edit it there) -->
 ## High Five Labs team members

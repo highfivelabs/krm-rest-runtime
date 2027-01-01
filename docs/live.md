@@ -28,7 +28,7 @@ take it (the same locks as ack-extensions' docs/live-runs.md):
 | Lock | Where |
 | --- | --- |
 | The code that reads credentials and reaches a vendor (`Live`, `LiveSweep` and the sweep, the Secret Manager read) is compiled only with `-tags live`; built without it, `Live` and `LiveSweep` skip and say so. The steps themselves (`kindtest/live_harness.go`) are untagged, shared with `Replay`, and read no credential: they use what `Live` hands them. In GitHub Actions every credential and `{{env:VAR}}` value is masked in the log (`::add-mask::`), since Actions masks only its own secrets | `kindtest/live_run.go` (tagged), `kindtest/live_off.go` (`!live`); each vendor's `live_test.go` is tagged too |
-| `task check` and CI vet the tagged code and run only the runtime's own live tests, against an `httptest` fake on 127.0.0.1; no vendor task but `live:*` runs `-tags live` | `Taskfile.yml`, `.github/workflows/ci.yml` |
+| `task check` and CI vet the tagged code and run only the runtime's own live tests, against an `httptest` fake on 127.0.0.1; no vendor task but `live:*` runs `-tags live` | `Taskfile.yml`, `.github/workflows/hfl-ci.yml` |
 | An explicit opt-in on every run: `KRM_LIVE=1` | `kindtest/live_run.go` |
 | Credentials in the environment (`KRM_LIVE_CREDS`) are refused unless the API is on this machine (127.0.0.1, localhost, ::1): a sandbox's dev token. A real account's token is read from Secret Manager at run time, into the in-memory Connection Secret, and never written to disk, the environment or a log. A credential a kind needs besides the vendor's own (an integration's key) also comes from Secret Manager, never from a stored CI secret: a vendor's `live_test.go` may read another vendor's secret into the environment for `{{env:VAR}}` (Datadog's Cloudflare and Confluent integrations read `krm-live-cloudflare` and `krm-live-confluent`), so the live runner needs read access to those secrets too. `{{env:VAR}}` values are scrubbed from cassettes and masked in Actions logs like credentials | `kindtest/live_run.go` (`loopback`) |
 | Everything a run makes is named `hfl-live-<stamp>-<hex>-NN`, deleted when the kind finishes (pass or fail), and swept by the next run after two hours | `live.yaml` `sweep:` |
@@ -62,10 +62,9 @@ plus `baseURL` where the API has no single host, plus whatever `live.yaml`
 reads with `{{cred:KEY}}` (GitHub's test organization, Atlas's organization
 ID). Every vendor's secret is `krm-live-<vendor>` in the project `$KRM_LIVE_PROJECT` names
 (`project:` in live.yaml; `KRM_LIVE_PROJECT` overrides it). On our
-accounts they are read, per secret and not per project, by the vendor
-repository's `live-<vendor>@` (its GitHub `live` environment) and by
-`offload-live@`, the identity of the offload VMs that run live tests (tf-infra
-`terraform/gcp/krm-live`). `offload-runner@`, which runs pull request code,
+accounts they are read, per secret and not per project, by the identity of
+the VMs that run live tests. No GitHub workflow holds that identity or any
+vendor credential (HFL-1961), and the identity that runs pull request code
 reads none of them:
 
 | Vendor | Secret | JSON keys | Account |
@@ -104,8 +103,9 @@ task live:secret VENDOR=okta PROJECT=<another-project>   # another project
 Every run against a secret needs the project it is in: set `KRM_LIVE_PROJECT`
 (or `project:` in live.yaml). Without it the run has no credentials.
 
-Run live tests on an offload VM with the live identity (scripts
-`offload/README.md`, "Live tests"), and only on a branch you trust: all the
+No GitHub workflow runs live tests (HFL-1961): a person starts each run, on an
+offload VM with the live identity, through a script that wraps this command
+(`offload` is in a private repository). Run only a branch you trust: all the
 code in the run can read the secrets.
 
 ```sh
@@ -140,7 +140,7 @@ and flags `live-failed`.
 | `KRM_LIVE_RECORDS` | where results go (default `hack/live/records.json`) |
 | `KRM_LIVE_SWEEP=1` | let `TestLiveSweep` delete every leftover, whatever its age |
 | `KRM_LIVE_CASSETTES` | where cassettes are written and replayed from (default `hack/live/cassettes`); `off`: none written |
-| `KRM_LIVE_REQUIRE=1` | no credentials fails the run instead of skipping it (the scheduled re-record) |
+| `KRM_LIVE_REQUIRE=1` | no credentials fails the run instead of skipping it (set it on a re-record) |
 
 ## Replay
 
@@ -237,12 +237,11 @@ beyond those is the API having changed: worth reading before merging.
 
 Replay does not replace live runs. It checks the runtime against the API as it
 answered when recorded; only a live run finds that the API now answers
-otherwise. The scheduled re-record (`.github/workflows/live-rerecord.yml` in
-this repository, called from each vendor's `.github/workflows/live.yml`) runs
-the live tests with `KRM_LIVE_REQUIRE=1` (no credentials fails, rather than
-skips), regenerates readiness, replays, and opens a pull request with the new
-records and cassettes; the night's results are kept as a workflow artifact
-even when a step fails.
+otherwise. To catch that, a person re-records from time to time: run live
+with `KRM_LIVE_REQUIRE=1` (no credentials fails, rather than skips),
+regenerate readiness (`hack/gen/generate.sh`), run the replays, scan the
+results for secrets (`gitleaks dir --redact hack/live`) and open a pull
+request with the new records and cassettes.
 
 ## Rehearsal
 

@@ -80,11 +80,12 @@ gcloud secrets versions access latest --secret=krm-live-<vendor> --project=$KRM_
   | python3 -c 'import json,sys; print(sorted(json.load(sys.stdin)))'
 ```
 
-Then let the offload runner read it (per secret, not the project):
+Then let the identity of the VMs that run live tests read it (per secret, not
+the project; never the identity that runs pull request code):
 
 ```sh
 gcloud secrets add-iam-policy-binding krm-live-<vendor> --project=$KRM_LIVE_PROJECT \
-  --member=serviceAccount:<runner-service-account> \
+  --member=serviceAccount:<live-service-account> \
   --role=roles/secretmanager.secretAccessor
 ```
 

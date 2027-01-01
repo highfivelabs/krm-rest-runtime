@@ -20,6 +20,12 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Removed
+
+- The `live-rerecord.yml` reusable workflow. No GitHub workflow holds a cloud,
+  vendor or model credential; a person starts a live run (docs/live.md,
+  HFL-1961). A vendor repository deletes its `live.yml`, which called it.
+
 ### Fixed
 
 - A kind with `id.find` no longer takes over a resource that only matches the
