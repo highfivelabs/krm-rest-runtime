@@ -14,6 +14,12 @@ package kindtest
 //	           and otherwise it says why; it leaves nothing behind without
 //	           saying so.
 //
+// Not covered: kinds not played (named in the output), GraphQL creates and
+// rotating tokens among them; repeated creates a taken name refuses, writes
+// to Kubernetes, how long a vendor keeps an Idempotency-Key, stale reads and
+// two workers on one object. What a kind cannot do is taken from its
+// descriptor.
+//
 // A run that ends unresolved (a create of unknown outcome, or another's
 // resource holding the name) is counted apart from one that converges, is
 // allowed only where a fault was played that leads there, and is then handed
@@ -118,11 +124,8 @@ func Promises(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[str
 			converged, resolved, left, cannot := 0, 0, 0, 0
 			ran, skipped := 0, ""
 			start, calls := time.Now(), 0
-			refuses := newWorld(f, k, vendor, hooks[k.Kind], k8s, 0).refusesChange()
-			keeps := newWorld(f, k, vendor, hooks[k.Kind], k8s, -1).refusesAdoption()
 			for seed := first; seed < first+seeds; seed++ {
 				w := newWorld(f, k, vendor, hooks[k.Kind], k8s, seed)
-				w.refuses, w.unadoptable = refuses, keeps
 				if why := w.run(); why != "" {
 					skipped = why
 					break
@@ -283,12 +286,8 @@ type world struct {
 	// stranger: another made a resource like the object's during the run;
 	// taken: that resource holds the name the object's create would take.
 	allowed, stranger, taken bool
-	// changed: the spec was changed during the run; refuses: the kind does
-	// not reach that change even with no fault.
-	changed, refuses bool
-	// unadoptable: the kind does not reach Ready by adopt-id even with no
-	// fault (it needs what no read shows).
-	unadoptable bool
+	// changed: the spec was changed during the run.
+	changed bool
 
 	reconciles int
 	broken     map[string]string
@@ -380,8 +379,15 @@ func (w *world) k8s(what string, write bool, call func() error) error {
 	noted := w.noted()
 	if x != "" {
 		w.note("%s: %s", what, x)
-		defer func() { w.allowed = w.allowed || noted || w.noted() }()
 	}
+	// allowed is of the create noted now: a new note starts without it.
+	defer func() {
+		now := w.noted()
+		if now && !noted {
+			w.allowed = false
+		}
+		w.allowed = w.allowed || x != "" && (noted || now)
+	}()
 	switch x {
 	case "fail":
 		return errInjected
@@ -729,51 +735,20 @@ func (w *world) start() {
 	w.c = w.engine()
 }
 
-// refusesChange plays the change a run makes, with no fault: whether the
-// kind does not reach it.
-func (w *world) refusesChange() bool {
-	w.start()
-	defer w.srv.Close()
-	w.calm = true
-	field := changeable(w.k, w.spec())
-	must(w.raw.Create(context.Background(), w.object("sample")))
-	r := w.reconcile(w.reconciler())
-	u := w.current()
-	if status, _, _ := ready(u); field == "" || status != "True" {
-		return false
-	}
-	_ = unstructured.SetNestedField(u.Object, "changed", "spec", field)
-	must(w.raw.Update(context.Background(), u))
-	for range calmRounds {
-		r = w.reconcile(r)
-	}
-	status, _, _ := ready(w.current())
-	return status != "True"
+// noChange: the descriptor says the kind cannot make a change to field.
+func (w *world) noChange(field string) bool {
+	return w.k.Update == nil && !w.k.IsActionField(field)
 }
 
-// refusesAdoption takes the sample over by adopt-id, with no fault: whether
-// the kind does not reach Ready so.
-func (w *world) refusesAdoption() bool {
-	w.start()
-	defer w.srv.Close()
-	w.calm = true
-	must(w.raw.Create(context.Background(), w.object("sample")))
-	r := w.reconcile(w.reconciler())
-	u := w.current()
-	id, _, _ := unstructured.NestedString(u.Object, "status", "id")
-	if status, _, _ := ready(u); id == "" || status != "True" {
-		return false
+// noAdoption: the descriptor says a read cannot show something the spec sets
+// (writeOnly), so taking one over needs a write the kind may not take.
+func (w *world) noAdoption() bool {
+	for f := range bodyOf(w.k, w.spec()) {
+		if w.k.IsWriteOnly(f) {
+			return true
+		}
 	}
-	u.Object["status"] = map[string]any{}
-	must(w.raw.Status().Update(context.Background(), u))
-	u = w.current()
-	u.SetAnnotations(map[string]string{reconciler.AnnAdoptID: id})
-	must(w.raw.Update(context.Background(), u))
-	for range calmRounds {
-		r = w.reconcile(r)
-	}
-	status, _, _ := ready(w.current())
-	return status != "True"
+	return false
 }
 
 // run plays the seed; it answers why the kind cannot be played, if it cannot.
@@ -915,7 +890,7 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 	// sets, the kind cannot change what was changed, its deletion waits to
 	// be meant, or a create is unresolved, which only some faults lead to.
 	cannot := func(reason string) bool {
-		return w.changed && w.refuses && reason != reconciler.CreateUnknownReason
+		return w.changed && w.noChange(field) && reason == "SyncFailed"
 	}
 	another := w.taken && strings.Contains(msg, "HTTP 409")
 	for p := range w.foreign {
@@ -946,7 +921,7 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 	_, reason, msg = ready(w.current())
 	ended := endLeft
 	switch {
-	case cannot(reason), w.unadoptable && reason != reconciler.CreateUnknownReason && len(w.live()) == 1:
+	case cannot(reason), w.noAdoption() && reason == "SyncFailed" && len(w.live()) == 1:
 		ended = endCannot // resolved, and then what the kind cannot do
 	case !another && !w.stranger || len(w.live()) > 0:
 		w.breaks("converges", "a person could not resolve it: %s: %s", reason, msg)
