@@ -199,7 +199,9 @@ func (r *Reconciler) deleteOnDelete(spec map[string]any) bool {
 // revoke takes back a token just made whose value could not be written
 // where the spec says: its value is lost with this sync, so it is deleted and
 // the object is left as it was, rather than one more token staying live at
-// every retry. Where the delete fails, its ID is kept with those to retire.
+// every retry. Where the delete fails, its ID is written to the status with
+// those to retire; where that write fails too, the note of the create stays,
+// so no other token is made.
 func (r *Reconciler) revoke(ctx context.Context, api *rest.Client, obj *unstructured.Unstructured, params map[string]string, rot *rotation, specBody func() (map[string]any, error)) {
 	idParam := r.Kind.ID.Param
 	made := params[idParam]
@@ -209,9 +211,10 @@ func (r *Reconciler) revoke(ctx context.Context, api *rest.Client, obj *unstruct
 	} else {
 		delete(params, idParam)
 	}
+	in := intentFrom(ctx)
 	if err == nil || errors.Is(err, rest.ErrNotFound) {
 		// Nothing of this sync's create is left: a later one may be sent.
-		intentFrom(ctx).end(ctx)
+		in.end(ctx)
 		return
 	}
 	log.FromContext(ctx).Error(hiddenFrom(ctx).err(err), "revoking a token that could not be written; kept with those to retire")
@@ -225,5 +228,12 @@ func (r *Reconciler) revoke(ctx context.Context, api *rest.Client, obj *unstruct
 		obj.Object["status"] = map[string]any{}
 	}
 	_ = unstructured.SetNestedMap(obj.Object, st, "status", RotationStatus)
-	intentFrom(ctx).end(ctx)
+	if err := r.Client.Status().Update(ctx, obj); err != nil {
+		log.FromContext(ctx).Error(err, "recording a token to retire")
+		if in != nil {
+			in.made = false // no later status write takes the note off
+		}
+		return
+	}
+	in.end(ctx)
 }
