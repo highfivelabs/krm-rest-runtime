@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
@@ -286,6 +288,10 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 	}
 	ctx, cancel := context.WithTimeout(withScheme(ctx, target.Scheme), c.Policy.Timeout())
 	defer cancel()
+	// A request that was written may have been acted on, whatever fails
+	// after it (a redirect followed, a request sent again).
+	var written atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { written.Store(true) }})
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 	if err != nil {
 		return nil, nil, notSent{err}
@@ -311,6 +317,11 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
+		var op *net.OpError
+		if written.Load() && errors.As(err, &op) && op.Op == "dial" {
+			// Not wrapped: a failed dial otherwise reads as never sent.
+			return nil, nil, fmt.Errorf("%s %s: the request was sent, and then: %v: what it did is not known", method, path, err)
+		}
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
