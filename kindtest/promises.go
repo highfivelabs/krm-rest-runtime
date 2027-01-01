@@ -218,6 +218,8 @@ type world struct {
 	foreign map[string]any  // the paths of the resources it did not
 	late    []func()
 	writes  int
+	// keys are the answers given to creates that named an Idempotency-Key.
+	keys map[string]*httptest.ResponseRecorder
 
 	reconciles int
 	broken     map[string]string
@@ -411,6 +413,32 @@ func (w *world) serve(rw http.ResponseWriter, req *http.Request) {
 // apply has the fake do the request, and notes what it made and whose it
 // changed.
 func (w *world) apply(rw http.ResponseWriter, req *http.Request, body []byte) {
+	// A create sent again under its Idempotency-Key is answered as before and
+	// does nothing, as the APIs that take one do. Go's transport sends such a
+	// request again by itself when the connection drops.
+	if key := req.Header.Get("Idempotency-Key"); key != "" && req.Method == http.MethodPost {
+		rec, seen := w.keys[key]
+		if !seen {
+			rec = httptest.NewRecorder()
+			w.applyOnce(rec, req, body)
+			if rec.Code < 300 {
+				if w.keys == nil {
+					w.keys = map[string]*httptest.ResponseRecorder{}
+				}
+				w.keys[key] = rec
+			}
+		}
+		for h, v := range rec.Header() {
+			rw.Header()[h] = v
+		}
+		rw.WriteHeader(rec.Code)
+		_, _ = rw.Write(rec.Body.Bytes())
+		return
+	}
+	w.applyOnce(rw, req, body)
+}
+
+func (w *world) applyOnce(rw http.ResponseWriter, req *http.Request, body []byte) {
 	before := w.api.Paths()
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	req.ContentLength = int64(len(body))
@@ -560,7 +588,7 @@ func (w *world) run() string {
 	if len(w.foreign) != 1 {
 		return fmt.Sprintf("its sample makes %d resources on the fake", len(w.foreign))
 	}
-	w.made, w.trace, w.reconciles, w.writes = map[string]bool{}, nil, 0, 0
+	w.made, w.trace, w.reconciles, w.writes, w.keys = map[string]bool{}, nil, 0, 0, nil
 	got.SetFinalizers(nil)
 	must(w.raw.Update(ctx, got))
 	if err := w.raw.Delete(ctx, got); err != nil && !apierrors.IsNotFound(err) {
