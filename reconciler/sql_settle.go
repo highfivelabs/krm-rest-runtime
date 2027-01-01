@@ -444,7 +444,7 @@ func (r *Reconciler) settling(ctx context.Context, obj *unstructured.Unstructure
 		}
 	}
 	if !s.delete {
-		if params[sqlIDKey] != "" {
+		if statusID(obj, params[sqlIDKey]) != "" {
 			status["id"] = params[sqlIDKey]
 		}
 		if v, ok := params[sqlAppliedKey]; ok {

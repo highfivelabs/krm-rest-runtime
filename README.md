@@ -1055,6 +1055,47 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   in its hand-written vendor.go.
 - Errors the API calls the caller's fault (4xx but 429) are not retried
   until the spec changes or the next resync.
+- A create is sent at most once. Before it, the controller sets
+  `krm.hfl.dev/creating` on the object, and removes it when `status.id`
+  records what was made, or when the create was never sent or was refused.
+  A create is not sent again through a 307 or 308 redirect: that is an
+  error, and its outcome unknown.
+  Where the outcome is unknown (a timeout, a 5xx, the controller killed in
+  between) the object is `Ready=False` (`CreateOutcomeUnknown`), no second
+  create is sent, and a deletion waits: set `krm.hfl.dev/adopt-id` to what
+  was made; remove the annotation only once the vendor shows nothing it made
+  and the request can no longer finish; or delete with
+  `deletion-policy: abandon`.
+- A kind with `id.find` never takes over what is only alike, after an unknown
+  create either. Where a match exists, nothing is created or deleted and the
+  object says which `krm.hfl.dev/adopt-id` would take it over. Where more than
+  one matches, none is taken.
+- A create the API accepted and answered no ID for takes the one match of its
+  `id.find` only where that says `unique`: the vendor never holds two
+  resources that match alike, and the value names where the vendor says so.
+  It takes it only while the object looks up what it did when the create was
+  accepted: the matched values, the path and the connection.
+  Elsewhere the object waits until the match is listed and says which
+  `krm.hfl.dev/adopt-id` takes it over.
+- A GraphQL mutation that ran and answered an error has an unknown outcome,
+  unless its operation declares `refusals`: the vendor's documented statement
+  (`source`) that its own errors beside a null result, and the listed
+  top-level `messages` beside null data, made nothing. The create is then
+  sent again once the cause is put right. For GitLab, whose source is
+  <https://docs.gitlab.com/api/graphql/#mutations>:
+
+  ```yaml
+  create:
+    graphql:
+      errors: createThing/errors
+      result: createThing/thing
+      refusals:
+        source: https://docs.gitlab.com/api/graphql/#mutations
+        messages: ["you don't have permission to perform this action"]
+  ```
+- Known limit: a 4xx answer to a create is taken, as HTTP has it, to say that
+  nothing was made, and the create is sent again. An API that answers 4xx for
+  a create it applied is outside what the controller can tell.
 - Four annotations, on any kind, let an object take over a resource that
   exists already, or hand it on, without making or deleting anything (a
   Terraform offramp, or moving a resource between clusters:

@@ -28,8 +28,63 @@ in the pull requests (#1 to #34).
 
 ### Fixed
 
+- A kind with `id.find` no longer takes over a resource that only matches the
+  spec: it reported it `Ready` and deleted it with the object (HFL-1962). That
+  holds after a create of unknown outcome too: the object names the match and
+  waits for `krm.hfl.dev/adopt-id`, and deleting it sends no delete for it.
+- A create whose answer or ID was lost is no longer sent again, which made
+  the resource twice (HFL-1962). The object says `CreateOutcomeUnknown`
+  until someone sets `krm.hfl.dev/adopt-id`, or removes
+  `krm.hfl.dev/creating` once the vendor shows nothing and the request can no
+  longer finish; deleting it waits too. `adopt-id` also answers this for an
+  object that has a `status.id`, as a rotating token does.
+- At the change of version, stop the old controller first and let requests in
+  flight end. Then, before starting the new one, look at the vendor for the
+  resource of each object with no `status.id`, of each unfinished rotation,
+  and of each object that carries `krm.hfl.dev/creating`; where there is one,
+  set `krm.hfl.dev/adopt-id` on its object. An older version writes no note
+  of a create, and does not read one, so resolve objects that say
+  `CreateOutcomeUnknown` before downgrading.
+- More ways a second resource was made, or another's deleted (HFL-1962): a
+  503 with `Retry-After`, a POST answered with a redirect, a dial that fails
+  after a request was written and any GraphQL error of a mutation that ran
+  are no longer taken to mean the create did nothing; a mistyped `adopt-id`
+  is not kept and made new at the next sync; a rotating token that cannot be
+  written to its Secret is revoked, or recorded to be deleted first; a list
+  with more pages than are followed is an error, not "gone"; and a deletion
+  looks for what the spec sets.
+- A create is no longer sent again through a 307 or 308 redirect, and one the
+  API accepted without an ID no longer takes a match that may be another's.
+- A `krm.hfl.dev/adopt-id` that no read has confirmed is never recorded in
+  `status.id`, whatever the read's error, in observe mode too; observing a
+  kind with `id.find` records no match; deleting an object with an unresolved
+  create reads what `adopt-id` names before deleting it.
+- A unique `id.find` match is taken after an accepted create only while the
+  object still looks up what it did then, and a failed read of a match in
+  observe mode records nothing.
+- A sync that changes nothing writes no status, and a condition's
+  `lastTransitionTime` moves only when its status does.
+
 - An example writes `<private-key-pem>` where a spec's sample holds a PEM
   private key, so secret scanners pass on a vendor's generated examples.
+
+### Changed
+
+- An object is no longer queued by an update that changes only its status or
+  what the controller itself writes on it. What is waited for is asked for
+  again by the reconcile, and a resource just created is looked at again
+  within seconds.
+- `rest.GraphQLError.NotRun` is new: the answer carried no data at all, so
+  nothing ran. No release had the `Partial` field of earlier commits, and
+  `NotRun` is not that field renamed or inverted: code built on such a commit
+  has to be rethought.
+- A kind with `id.find` whose create answers no ID now waits for
+  `krm.hfl.dev/adopt-id` unless `id.find.unique` names where the vendor says
+  it holds no two alike. Add it where the vendor does.
+  Where it does not, rehearsal cassettes recorded before have to be recorded
+  again.
+- A GraphQL create whose mutation ran and answered an error is sent again only
+  where the operation declares `refusals`.
 
 ## [0.33.0] - 2026-12-23
 

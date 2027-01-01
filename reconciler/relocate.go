@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -227,6 +228,11 @@ func (r *Reconciler) observe(ctx context.Context, api *rest.Client, obj *unstruc
 	switch {
 	case k.Unread != "":
 		// Nothing can be read: only the hash vouches for it.
+		if r.Kind.ID != nil {
+			// Nothing reads it, so nothing confirms an adopt-id.
+			params = maps.Clone(params)
+			params[k.ID.Param] = statusID(obj, params[k.ID.Param])
+		}
 		if !vouched {
 			return r.observed(ctx, obj, params, nil, nil, sortedFields(body))
 		}
@@ -234,6 +240,10 @@ func (r *Reconciler) observe(ctx context.Context, api *rest.Client, obj *unstruc
 	case observedBySync(k):
 		return r.observeBySync(ctx, api, obj, params, spec, resolved)
 	}
+	// alike is a match of id.find: read and compared, never recorded, as
+	// nothing shows that it is the object's.
+	alike := ""
+	recorded := params
 	if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" {
 		var id string
 		switch {
@@ -250,11 +260,15 @@ func (r *Reconciler) observe(ctx context.Context, api *rest.Client, obj *unstruc
 		if err != nil {
 			return r.fail(ctx, obj, "NotFound", err, params)
 		}
+		if k.Adopt == nil {
+			alike = id
+			params = maps.Clone(params)
+		}
 		params[k.ID.Param] = id
 	}
 	readPath, err := rest.Expand(k.Read.Path, params)
 	if err != nil {
-		return r.fail(ctx, obj, "InvalidSpec", err, params)
+		return r.fail(ctx, obj, "InvalidSpec", err, recorded)
 	}
 	var resp any
 	if k.Shape == descriptor.CRUD {
@@ -263,10 +277,10 @@ func (r *Reconciler) observe(ctx context.Context, api *rest.Client, obj *unstruc
 		resp, err = r.read(ctx, api, readPath, params)
 	}
 	if errors.Is(err, rest.ErrNotFound) {
-		return r.fail(ctx, obj, "NotFound", fmt.Errorf("read %s: %w", readPath, err), params)
+		return r.fail(ctx, obj, "NotFound", fmt.Errorf("read %s: %w", readPath, err), recorded)
 	}
 	if err != nil {
-		return r.fail(ctx, obj, "ReadFailed", fmt.Errorf("read: %w", err), params)
+		return r.fail(ctx, obj, "ReadFailed", fmt.Errorf("read: %w", err), recorded)
 	}
 	obs = r.unwrap(resp)
 	norm, skip := r.normalize(body, obs), r.skip(obs)
@@ -287,12 +301,15 @@ func (r *Reconciler) observe(ctx context.Context, api *rest.Client, obj *unstruc
 			return ctrl.Result{}, err
 		}
 	}
-	return r.observed(ctx, obj, params, obs, drift, unseen)
+	if alike != "" {
+		return r.observed(ctx, obj, recorded, obs, drift, unseen, fmt.Sprintf("compared with %s, which matches the spec and is not recorded as this object's: %s: %q would take it over", alike, AnnAdoptID, alike))
+	}
+	return r.observed(ctx, obj, recorded, obs, drift, unseen)
 }
 
 // observed writes an observed object's status: Ready only when the API
 // holds what the spec says, every field of it shown or vouched for.
-func (r *Reconciler) observed(ctx context.Context, obj *unstructured.Unstructured, params map[string]string, obs map[string]any, drift, unseen []string) (ctrl.Result, error) {
+func (r *Reconciler) observed(ctx context.Context, obj *unstructured.Unstructured, params map[string]string, obs map[string]any, drift, unseen []string, note ...string) (ctrl.Result, error) {
 	status := map[string]any{}
 	if old, _, _ := unstructured.NestedMap(obj.Object, "status"); old != nil {
 		for _, f := range []string{"appliedHash", "resolvedRefs", RotationStatus, AppliedFields, CreatedWith} {
@@ -332,6 +349,9 @@ func (r *Reconciler) observed(ctx context.Context, obj *unstructured.Unstructure
 	case len(unseen) > 0:
 		cond = condition("Ready", metav1.ConditionFalse, "Unverifiable",
 			StatusMessage("a read cannot show these spec fields, and no appliedHash in "+AnnAdoptState+" vouches for them: spec."+strings.Join(unseen, ", spec.")))
+	}
+	if len(note) > 0 {
+		cond["message"] = StatusMessage(strings.TrimPrefix(fmt.Sprint(cond["message"])+"; "+note[0], "; "))
 	}
 	status["conditions"] = []any{cond}
 	if err := r.writeStatus(ctx, obj, status); err != nil {

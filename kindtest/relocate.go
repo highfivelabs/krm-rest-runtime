@@ -185,6 +185,9 @@ func (cl *cluster) settle(t *testing.T, step, name string) *unstructured.Unstruc
 		if s, _, _ := readyCondition(obj); s == "True" {
 			return obj
 		}
+		if _, err := answerMatch(context.Background(), cl.c, cl.r.Kind, obj); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
 	}
 	_, why, msg := readyCondition(obj)
 	t.Fatalf("%s: not Ready after 10 reconciles: %s: %s", step, why, msg)

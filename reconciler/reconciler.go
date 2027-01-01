@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -112,7 +113,9 @@ const (
 	// Read while status.id is empty: the first reconcile reads the resource
 	// by it, rather than creating one, and records it in status.id. A kind
 	// whose path is all spec fields (an upsert, a settings kind) needs
-	// none: it is read before it is written.
+	// none: it is read before it is written. Set or changed after a create
+	// of unknown outcome, it says which resource that create made
+	// (creating.go).
 	AnnAdoptID = "krm.hfl.dev/adopt-id"
 	// AnnDeletionPolicy says what deleting the object does to the
 	// resource: "abandon" leaves it (the finalizer goes, no delete is
@@ -150,7 +153,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(r.Kind.GVK())
-	return ctrl.NewControllerManagedBy(mgr).For(u).Named(strings.ToLower(r.Kind.Kind + "." + r.Kind.Group)).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(u, builder.WithPredicates(r.events())).Named(strings.ToLower(r.Kind.Kind + "." + r.Kind.Group)).Complete(r)
 }
 
 // Reconcile drives one object toward its spec. The error it returns is
@@ -171,6 +174,7 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Client.Get(ctx, req.NamespacedName, obj); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	ctx = withStored(ctx, obj)
 	spec, _, _ := unstructured.NestedMap(obj.Object, "spec")
 	if spec == nil {
 		spec = map[string]any{}
@@ -219,10 +223,16 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return r.fail(ctx, obj, "InvalidSpec", err, nil)
 	}
+	if err := r.takeAnswer(ctx, api, obj, params); err != nil {
+		return r.fail(ctx, obj, CreateUnknownReason, err, nil)
+	}
 
 	if deleting {
 		if !controllerutil.ContainsFinalizer(obj, r.finalizer()) {
 			return ctrl.Result{}, nil
+		}
+		if err := r.takeBeforeDelete(ctx, api, obj, params); err != nil {
+			return r.fail(ctx, obj, CreateUnknownReason, err, nil)
 		}
 		if r.Kind.Protect != "" && obj.GetAnnotations()[AnnDeletionPolicy] != DeletionPolicyDelete && !neverSynced(obj) {
 			return r.protected(ctx, obj, params)
@@ -268,6 +278,34 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				return r.delete(ctx, api, params, prev, specBody)
 			}
 		}
+		if r.Kind.Shape == descriptor.CRUD && r.Kind.Create != nil && createPending(obj) {
+			// What the create made, if anything, is not known: hold the
+			// object, naming what holds what the spec sets where that can
+			// be looked for. Nothing is deleted on a match alone.
+			cause := errCreateUnknown
+			if r.Kind.ID.Find != nil && params[r.Kind.ID.Param] == "" {
+				var id string
+				id, cause = r.lookedFor(ctx, api, params, specBody)
+				body, berr := specBody()
+				if id != "" && berr == nil && r.acceptedUnique(obj, api, params, body) {
+					// The object's: recorded before it is deleted, so that a
+					// retry knows what is gone.
+					status, _, _ := unstructured.NestedMap(obj.Object, "status")
+					if status == nil {
+						status = map[string]any{}
+					}
+					status["id"] = id
+					if err := r.writeStatus(ctx, obj, status); err != nil {
+						return ctrl.Result{}, err
+					}
+					params[r.Kind.ID.Param] = id
+					cause = nil
+				}
+			}
+			if cause != nil {
+				return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (or %s: %s, to leave whatever was made)", cause, AnnDeletionPolicy, DeletionPolicyAbandon), nil)
+			}
+		}
 		if err := del(ctx, api, params, applied(obj), specBody); err != nil {
 			if s := (*settlingErr)(nil); errors.As(err, &s) {
 				return r.settling(ctx, obj, params, s, "")
@@ -309,6 +347,7 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
+	ctx = r.withIntent(ctx, obj)
 	var rot *rotation
 	if r.Kind.Rotate != nil {
 		// A token replaced before it expires: whether this sync makes a new one.
@@ -349,6 +388,12 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if s := (*settlingErr)(nil); errors.As(err, &s) {
 		return r.settling(ctx, obj, params, s, hash)
 	}
+	if errors.Is(err, errCreateUnknown) {
+		if _, ferr := r.fail(ctx, obj, CreateUnknownReason, err, nil); ferr != nil && !errors.Is(ferr, err) {
+			return ctrl.Result{}, ferr
+		}
+		return ctrl.Result{RequeueAfter: Resync}, nil
+	}
 	if err != nil {
 		return r.fail(ctx, obj, "SyncFailed", err, params)
 	}
@@ -366,6 +411,9 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if len(r.Kind.SecretOutputs) > 0 {
 		if err := r.writeSecretOutputs(ctx, obj, spec, observed); err != nil {
+			if rot != nil && rot.made {
+				r.revoke(ctx, api, obj, params, rot, func() (map[string]any, error) { return body, nil })
+			}
 			return r.fail(ctx, obj, "SecretWriteFailed", err, params)
 		}
 	}
@@ -397,8 +445,23 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{RequeueAfter: rotationRequeue(obj, r.clock())}, nil
 	}
-	return ctrl.Result{RequeueAfter: resyncAfter()}, r.ready(ctx, obj, params, observed, action, hash)
+	again := resyncAfter()
+	if action == "created" || action == "replaced" {
+		// Looked at again soon: what the create did not take, an update does.
+		again = min(RefRetry, again)
+	}
+	return ctrl.Result{RequeueAfter: again}, r.ready(ctx, obj, params, observed, action, hash)
 }
+
+// errOperationFailed marks an awaited operation that ended in failure.
+var errOperationFailed = silentError{}
+
+type silentError struct{}
+
+func (silentError) Error() string { return "" }
+
+// errAdoptNotThere: what adopt-id names is not there.
+var errAdoptNotThere = errors.New("not there")
 
 // sync creates, updates or leaves the resource, and returns what the API
 // reports afterwards.
@@ -417,14 +480,16 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		}
 		params[k.ID.Param] = id
 		adopted = true
-	} else if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" && k.ID.Find != nil && r.foundFirst(ctx, api, params, body, &err) {
-		// Made already, by a create that answered no ID: found, not made again.
-	} else if err != nil {
+	} else if err = r.noneFound(ctx, api, params, body); err != nil {
 		return nil, "", err
 	} else if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" {
 		var resp any
+		in := intentFrom(ctx)
 		if k.Create.GraphQL != nil {
-			resp, err = GraphQLCall(ctx, api, k.Create, params, body)
+			if err := in.begin(ctx); err != nil {
+				return nil, "", err
+			}
+			resp, err = GraphQLCall(rest.WithoutResend(ctx), api, k.Create, params, body)
 		} else {
 			path, perr := rest.Expand(k.Create.Path, params)
 			if perr != nil {
@@ -436,14 +501,27 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 				send = k.Rotate.CreateBody(body, rot.spec, rot.now, rot.expires)
 				rot.made = true
 			}
-			resp, err = api.DoWith(ctx, k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, OpBody(k.Create, send, params, nil)), k.Create.HeadersOf(params))
+			if err := in.begin(ctx); err != nil {
+				return nil, "", err
+			}
+			resp, err = api.DoWith(rest.WithoutResend(ctx), k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, OpBody(k.Create, send, params, nil)), k.Create.HeadersOf(params))
 		}
 		if err != nil {
+			in.failed(ctx, err)
 			return nil, "", fmt.Errorf("create: %w", err)
 		}
 		// A create that answers an operation (a snapshot made by an action)
 		// is done when the operation is: only then is it looked for.
+		// Noted first where the lookup is unique: an await that times out,
+		// or is cut by a restart, then still takes its match.
+		unique := k.ID.Find != nil && k.ID.Find.Unique != ""
+		if unique && k.Create.Await != nil {
+			in.accepted(ctx, api, params, body)
+		}
 		if err := r.await(ctx, api, k.Create, resp); err != nil {
+			if errors.Is(err, errOperationFailed) {
+				in.unaccepted(ctx) // what matches later is not its doing
+			}
 			return nil, "", fmt.Errorf("create: %w", err)
 		}
 		resp = Answer(k, k.Create, resp)
@@ -455,6 +533,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 				return nil, "", fmt.Errorf("create: spec lacks a field of the ID %q", k.ID.From)
 			}
 			params[k.ID.Param] = id
+			in.answered()
 			return obs, "created", nil
 		}
 		id := descriptor.Dig(obs, k.ID.From)
@@ -479,12 +558,18 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		}
 		if id == nil && k.ID.Find != nil {
 			// The create answered no ID (an asynchronous bulk add): find it.
-			got, err := r.found(ctx, api, params, body)
+			if k.ID.Find.Unique != "" {
+				in.accepted(ctx, api, params, body)
+			}
+			got, err := r.foundMade(ctx, api, params, body)
 			if err != nil {
 				return nil, "", err
 			}
 			if got == "" {
-				return nil, "", fmt.Errorf("create: made, but not listed at %s yet: looked for again at the next sync", k.ID.Find.Path)
+				return nil, "", fmt.Errorf("create: accepted, but not listed at %s yet", k.ID.Find.Path)
+			}
+			if k.ID.Find.Unique == "" {
+				return nil, "", r.unproven(got)
 			}
 			id = got
 		}
@@ -496,6 +581,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 			return nil, "", fmt.Errorf("create: %q is %q, which is not %s", k.ID.From, IDString(id), k.ID.Match)
 		}
 		params[k.ID.Param] = part
+		in.answered()
 		if k.Create.GraphQL != nil && k.Read.GraphQL == nil {
 			// Made over GraphQL, read over REST (a mixed kind): read it back
 			// at once, in the form drift is compared in, and update what
@@ -542,7 +628,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		// Named by krm.hfl.dev/adopt-id, and not there: adopting never
 		// makes one, which would be a second resource beside the one the
 		// object was meant to take over.
-		return nil, "", fmt.Errorf("read: the %s krm.hfl.dev/adopt-id names (%s) is not there; nothing is created: %w", k.Kind, readPath, err)
+		return nil, "", fmt.Errorf("read: the %s krm.hfl.dev/adopt-id names (%s) is %w; nothing is created: %w", k.Kind, readPath, errAdoptNotThere, err)
 	case errors.Is(err, rest.ErrNotFound) && k.Shape == descriptor.CRUD:
 		// Deleted outside Kubernetes: create it again.
 		delete(params, k.ID.Param)
@@ -720,34 +806,141 @@ func (r *Reconciler) listed(ctx context.Context, api *rest.Client, a *descriptor
 		}
 		url = next
 	}
+	if url != "" {
+		return "", path, tooManyPages("a match for the spec")
+	}
 	return "", path, nil
 }
 
 // found is the ID of a resource a create made without answering it
 // (ID.Find): the element of its list that holds what the spec sets; "" for
-// none yet.
+// found looks for the resource a create made when it answered no ID
+// (ID.Find): the element of its list that holds what the spec sets; "" for
+// none. More than one such element is an error: which is this object's is
+// not known.
 func (r *Reconciler) found(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) (string, error) {
-	id, _, err := r.listed(ctx, api, r.Kind.ID.Find, params, body, r.Kind.ID.Find.MatchesSpec)
+	find := r.Kind.ID.Find
+	var matched []map[string]any
+	var vals map[string]any
+	_, path, err := r.listed(ctx, api, find, params, body, func(e, v map[string]any) bool {
+		if find.MatchesSpec(e, v) {
+			matched, vals = append(matched, e), v
+		}
+		return false // every page, to know there is no second
+	})
 	if err != nil {
 		return "", fmt.Errorf("finding the %s made: %w", r.Kind.Kind, err)
 	}
-	return id, nil
+	if len(matched) == 0 {
+		return "", nil
+	}
+	from := r.Kind.ID.From
+	if find.ID != "" {
+		from = strings.ReplaceAll(find.ID, ".", "/")
+	}
+	var ids []string
+	for _, e := range matched {
+		id := descriptor.Dig(e, from)
+		if id == nil || IDString(id) == "" {
+			return "", fmt.Errorf("finding the %s made: the match has no %q", r.Kind.Kind, from)
+		}
+		if !slices.Contains(ids, IDString(id)) {
+			ids = append(ids, IDString(id))
+		}
+	}
+	if len(ids) > 1 {
+		return "", fmt.Errorf("finding the %s made: %d at %s match %v (%s): which is this object's is not known; set %s to the one it is",
+			r.Kind.Kind, len(ids), path, vals, strings.Join(ids, ", "), AnnAdoptID)
+	}
+	return ids[0], nil
 }
 
-// foundFirst looks, before a create, for the resource a create made
-// earlier without answering its ID (ID.Find), and takes its ID; false when
-// there is none (or err is set).
-func (r *Reconciler) foundFirst(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any, err *error) bool {
-	id, ferr := r.found(ctx, api, params, body)
-	if ferr != nil {
-		*err = ferr
-		return false
+// noneFound looks, before a create, for a resource holding what the spec
+// sets (ID.Find): where there is one, nothing is created beside it and it is
+// not taken over, since holding the same does not show the object made it.
+func (r *Reconciler) noneFound(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) error {
+	k := r.Kind
+	if k.Shape != descriptor.CRUD || k.ID == nil || k.ID.Find == nil || params[k.ID.Param] != "" {
+		return nil
 	}
-	if id == "" {
-		return false
+	id, err := r.found(ctx, api, params, body)
+	if err != nil || id == "" {
+		return err
 	}
-	params[r.Kind.ID.Param] = id
-	return true
+	if in := intentFrom(ctx); in != nil && createPending(in.obj) {
+		if r.acceptedUnique(in.obj, api, params, body) {
+			params[k.ID.Param] = id
+			in.answered()
+			return nil
+		}
+		return r.unproven(id)
+	}
+	return fmt.Errorf("a %s holding what the spec sets exists already (%s), and this object has no record of making it: set %s: %q to take it over",
+		k.Kind, id, AnnAdoptID, id)
+}
+
+// unproven is the error for a match found while a create of the object's is
+// unresolved: it may be what that create made, or another's.
+func (r *Reconciler) unproven(id string) error {
+	return fmt.Errorf("a %s holding what the spec sets exists (%s), and nothing shows that this object made it: if it did, set %s: %q to take it over; %w",
+		r.Kind.Kind, id, AnnAdoptID, id, errCreateUnknown)
+}
+
+// lookedFor is why an object with an unresolved create is held, with what a
+// lookup shows of it: the one match, if there is one.
+func (r *Reconciler) lookedFor(ctx context.Context, api *rest.Client, params map[string]string, specBody func() (map[string]any, error)) (string, error) {
+	body, err := specBody() // what the spec sets, as the create sent it
+	if err == nil {
+		var id string
+		if id, err = r.found(ctx, api, params, body); err == nil && id != "" {
+			return id, r.unproven(id)
+		}
+	}
+	if err != nil {
+		// Not wrapped: why the lookup failed is not what the create came to.
+		return "", fmt.Errorf("%w (looking for it: %s)", errCreateUnknown, err.Error())
+	}
+	return "", errCreateUnknown
+}
+
+// foundMade is found for a create just accepted that answered no ID: the
+// list may not have it yet, so it is looked for as long as a read that finds
+// nothing is (NotFoundRecheck).
+func (r *Reconciler) foundMade(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) (string, error) {
+	var id string
+	var err error
+	rerr := r.recheck(ctx, func() bool {
+		id, err = r.found(ctx, api, params, body)
+		return err != nil || id != ""
+	})
+	if rerr != nil {
+		return "", rerr
+	}
+	return id, err
+}
+
+// recheck calls done until it says so, with exponential backoff up to
+// NotFoundRecheck (once where that is off).
+func (r *Reconciler) recheck(ctx context.Context, done func() bool) error {
+	if done() || NotFoundRecheck <= 0 {
+		return nil
+	}
+	step := NotFoundRecheck / 15
+	if step < time.Millisecond {
+		step = NotFoundRecheck
+	}
+	for remaining := NotFoundRecheck; remaining > 0; {
+		wait := min(step, remaining)
+		if err := r.wait(ctx, wait); err != nil {
+			return err
+		}
+		if done() {
+			return nil
+		}
+		remaining -= wait
+		step *= 2
+	}
+	return nil
 }
 
 func matchText(m map[string]string) string {
@@ -851,7 +1044,7 @@ func (r *Reconciler) await(ctx context.Context, api *rest.Client, op *descriptor
 		case a.Is(a.Done, status):
 			return nil
 		case a.Is(a.Failed, status):
-			return fmt.Errorf("%s ended %s", path, status)
+			return fmt.Errorf("%s ended %s%w", path, status, errOperationFailed)
 		}
 	}
 	return fmt.Errorf("%s still %q after %ds: looked at again at the next sync", path, status, a.TimeoutSeconds())
@@ -1619,10 +1812,10 @@ func (r *Reconciler) fail(ctx context.Context, obj *unstructured.Unstructured, r
 	if status == nil {
 		status = map[string]any{}
 	}
-	if params != nil && r.Kind.ID != nil && params[r.Kind.ID.Param] != "" {
+	if params != nil && r.Kind.ID != nil && statusID(obj, params[r.Kind.ID.Param]) != "" {
 		status["id"] = params[r.Kind.ID.Param]
 	}
-	if params != nil && r.Kind.SQL != nil && params[sqlIDKey] != "" {
+	if params != nil && r.Kind.SQL != nil && statusID(obj, params[sqlIDKey]) != "" {
 		status["id"] = params[sqlIDKey]
 	}
 	status["observedGeneration"] = obj.GetGeneration()
@@ -1691,7 +1884,8 @@ func (r *Reconciler) waitForRef(ctx context.Context, obj *unstructured.Unstructu
 func neverSynced(obj *unstructured.Unstructured) bool {
 	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
 	hash, _, _ := unstructured.NestedString(obj.Object, "status", "appliedHash")
-	return id == "" && hash == ""
+	_, creating := obj.GetAnnotations()[AnnCreating]
+	return id == "" && hash == "" && !creating
 }
 
 // protected holds a protected kind's object that is being deleted without
@@ -1703,7 +1897,7 @@ func (r *Reconciler) protected(ctx context.Context, obj *unstructured.Unstructur
 	if status == nil {
 		status = map[string]any{}
 	}
-	if r.Kind.ID != nil && params[r.Kind.ID.Param] != "" {
+	if r.Kind.ID != nil && statusID(obj, params[r.Kind.ID.Param]) != "" {
 		status["id"] = params[r.Kind.ID.Param]
 	}
 	msg := fmt.Sprintf("deletion protection: %s Annotate %s: %s to delete it, or %s: abandon to leave it as it is.",
@@ -1716,15 +1910,18 @@ func (r *Reconciler) protected(ctx context.Context, obj *unstructured.Unstructur
 }
 
 // writeStatus writes every status there is, so what must not show in one is
-// taken out here (hide).
+// taken out here (hide), and a condition whose status is unchanged keeps its
+// lastTransitionTime.
 func (r *Reconciler) writeStatus(ctx context.Context, obj *unstructured.Unstructured, status map[string]any) error {
 	_, herr := r.hide(ctx, obj, status)
+	storedFrom(ctx).keepTransitions(status)
 	if err := unstructured.SetNestedField(obj.Object, status, "status"); err != nil {
 		return err
 	}
-	if err := r.Client.Status().Update(ctx, obj); err != nil {
+	if err := r.updateStatus(ctx, obj); err != nil {
 		return err
 	}
+	intentFrom(ctx).recorded(ctx, status)
 	return herr
 }
 
@@ -1751,27 +1948,16 @@ func bodyHash(body map[string]any) string {
 // readRecheck calls read and, on ErrNotFound when NotFoundRecheck > 0, polls
 // with exponential backoff up to NotFoundRecheck before returning ErrNotFound.
 func (r *Reconciler) readRecheck(ctx context.Context, api *rest.Client, path string, params map[string]string) (any, error) {
-	resp, err := r.read(ctx, api, path, params)
-	if !errors.Is(err, rest.ErrNotFound) || NotFoundRecheck <= 0 {
-		return resp, err
-	}
-	step := NotFoundRecheck / 15
-	if step < time.Millisecond {
-		step = NotFoundRecheck
-	}
-	for remaining := NotFoundRecheck; remaining > 0; {
-		wait := min(step, remaining)
-		if err := r.wait(ctx, wait); err != nil {
-			return nil, err
-		}
+	var resp any
+	var err error
+	rerr := r.recheck(ctx, func() bool {
 		resp, err = r.read(ctx, api, path, params)
-		if !errors.Is(err, rest.ErrNotFound) {
-			return resp, err
-		}
-		remaining -= wait
-		step *= 2
+		return !errors.Is(err, rest.ErrNotFound)
+	})
+	if rerr != nil {
+		return nil, rerr
 	}
-	return nil, err
+	return resp, err
 }
 
 // read GETs a resource; with Read.Find it lists and picks the element.
@@ -1859,7 +2045,17 @@ func FindPagedWith(ctx context.Context, api *rest.Client, k *descriptor.Kind, ur
 		}
 		url = next
 	}
+	if url != "" {
+		return nil, tooManyPages(want)
+	}
 	return nil, rest.ErrNotFound
+}
+
+// tooManyPages is the error for a list with more pages than are followed:
+// whether what was looked for is there is not known, which is not the same
+// as gone, and must not make a second one.
+func tooManyPages(want any) error {
+	return fmt.Errorf("the list has more than %d pages, so it is not known whether %v is there", MaxPages, want)
 }
 
 // WrapEnvelope is obj as a single answer of the kind holds it: inside its
