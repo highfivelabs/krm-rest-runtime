@@ -389,7 +389,7 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.settling(ctx, obj, params, s, hash)
 	}
 	if errors.Is(err, errCreateUnknown) {
-		if _, ferr := r.fail(ctx, obj, CreateUnknownReason, err, nil); ferr != err {
+		if _, ferr := r.fail(ctx, obj, CreateUnknownReason, err, nil); ferr != nil && !errors.Is(ferr, err) {
 			return ctrl.Result{}, ferr
 		}
 		return ctrl.Result{RequeueAfter: Resync}, nil
@@ -897,7 +897,8 @@ func (r *Reconciler) lookedFor(ctx context.Context, api *rest.Client, params map
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("%w (looking for it: %v)", errCreateUnknown, err)
+		// Not wrapped: why the lookup failed is not what the create came to.
+		return "", fmt.Errorf("%w (looking for it: %s)", errCreateUnknown, err.Error())
 	}
 	return "", errCreateUnknown
 }

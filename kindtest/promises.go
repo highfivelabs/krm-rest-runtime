@@ -914,7 +914,7 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 		return
 	}
 	w.person()
-	r, quiet = w.settle(r)
+	_, quiet = w.settle(r)
 	quietly()
 	if done() {
 		if len(w.broken) == 0 {

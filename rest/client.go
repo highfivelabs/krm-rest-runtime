@@ -320,7 +320,7 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 		var op *net.OpError
 		if written.Load() && errors.As(err, &op) && op.Op == "dial" {
 			// Not wrapped: a failed dial otherwise reads as never sent.
-			return nil, nil, fmt.Errorf("%s %s: the request was sent, and then: %v: what it did is not known", method, path, err)
+			return nil, nil, fmt.Errorf("%s %s: the request was sent, and then: %s: what it did is not known", method, path, err.Error())
 		}
 		return nil, nil, err
 	}
