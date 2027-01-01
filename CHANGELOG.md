@@ -59,6 +59,9 @@ in the pull requests (#1 to #34).
   `status.id`, whatever the read's error, in observe mode too; observing a
   kind with `id.find` records no match; deleting an object with an unresolved
   create reads what `adopt-id` names before deleting it.
+- A unique `id.find` match is taken after an accepted create only while the
+  object still looks up what it did then, and a failed read of a match in
+  observe mode records nothing.
 - A sync that changes nothing writes no status, and a condition's
   `lastTransitionTime` moves only when its status does.
 

@@ -12,6 +12,9 @@ package reconciler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -36,7 +39,9 @@ const noteAdopt = "adopt:"
 
 // AnnAccepted is set beside AnnCreating when the API accepted the create and
 // answered no ID, on a kind whose lookup is unique (id.find.unique): the one
-// match is then the object's, whenever it is listed.
+// match is then the object's, whenever it is listed. Its value is a hash of
+// what was looked up then (lookupMark): a lookup of anything else proves
+// nothing.
 const AnnAccepted = "krm.hfl.dev/create-accepted"
 
 // CreateUnknownReason is Ready's reason while a create's outcome is unknown.
@@ -225,15 +230,16 @@ func (in *intent) end(ctx context.Context) {
 
 // accepted records that the API accepted the create. Where that write fails,
 // a later sync asks for adopt-id.
-func (in *intent) accepted(ctx context.Context) {
+func (in *intent) accepted(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) {
 	if in == nil {
 		return
 	}
+	mark := in.r.lookupMark(in.obj, api, params, body)
 	ann := in.obj.GetAnnotations()
-	if _, ok := ann[AnnAccepted]; ok {
+	if ann[AnnAccepted] == mark {
 		return
 	}
-	ann[AnnAccepted] = "true"
+	ann[AnnAccepted] = mark
 	in.obj.SetAnnotations(ann)
 	if err := in.r.Client.Update(ctx, in.obj); err != nil {
 		log.FromContext(ctx).Error(err, "setting "+AnnAccepted)
@@ -256,11 +262,52 @@ func (in *intent) unaccepted(ctx context.Context) {
 	}
 }
 
-// acceptedUnique: a create of obj's was accepted, and what its lookup matches
-// can only be what it made.
-func (r *Reconciler) acceptedUnique(obj *unstructured.Unstructured) bool {
-	_, ok := obj.GetAnnotations()[AnnAccepted]
-	return ok && createPending(obj) && r.Kind.ID.Find != nil && r.Kind.ID.Find.Unique != ""
+// acceptedUnique: a create of obj's was accepted for what is looked up now,
+// so what matches can only be what it made.
+func (r *Reconciler) acceptedUnique(obj *unstructured.Unstructured, api *rest.Client, params map[string]string, body map[string]any) bool {
+	mark, ok := obj.GetAnnotations()[AnnAccepted]
+	return ok && createPending(obj) && r.Kind.ID.Find != nil && r.Kind.ID.Find.Unique != "" &&
+		mark == r.lookupMark(obj, api, params, body)
+}
+
+// lookupMark is a hash of what id.find looks up for obj: the values it
+// matches, its path, and the connection it asks through. A value may come
+// from a Secret, so none is kept as it is, and the object's UID salts the
+// hash.
+func (r *Reconciler) lookupMark(obj *unstructured.Unstructured, api *rest.Client, params map[string]string, body map[string]any) string {
+	find := r.Kind.ID.Find
+	vals := maps.Clone(body)
+	if vals == nil {
+		vals = map[string]any{}
+	}
+	for _, p := range r.Kind.Params {
+		vals[p.Field] = params[p.Name]
+	}
+	path, err := rest.Expand(find.Path, params)
+	if err != nil {
+		return ""
+	}
+	matched := map[string]string{}
+	for f, want := range find.Match {
+		if descriptor.IsTemplate(want) {
+			v, ok := (&descriptor.ID{From: want}).Compose(vals)
+			if !ok {
+				continue
+			}
+			want = v
+		}
+		matched[f] = strings.ToLower(want) // as MatchesSpec compares
+	}
+	conn, _, _ := unstructured.NestedString(obj.Object, "spec", "connectionRef", "name")
+	if conn == "" {
+		conn = "default"
+	}
+	b, err := json.Marshal([]any{obj.GetUID(), conn, api.BaseURL, rest.WithQuery(path, find.QueryFrom(vals, params)), matched})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // answered says the create was answered with what it made.

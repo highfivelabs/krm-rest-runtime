@@ -1073,6 +1073,8 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 - A create the API accepted and answered no ID for takes the one match of its
   `id.find` only where that says `unique`: the vendor never holds two
   resources that match alike, and the value names where the vendor says so.
+  It takes it only while the object looks up what it did when the create was
+  accepted: the matched values, the path and the connection.
   Elsewhere the object waits until the match is listed and says which
   `krm.hfl.dev/adopt-id` takes it over.
 - A GraphQL mutation that ran and answered an error has an unknown outcome,

@@ -286,7 +286,8 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			if r.Kind.ID.Find != nil && params[r.Kind.ID.Param] == "" {
 				var id string
 				id, cause = r.lookedFor(ctx, api, params, specBody)
-				if id != "" && r.acceptedUnique(obj) {
+				body, berr := specBody()
+				if id != "" && berr == nil && r.acceptedUnique(obj, api, params, body) {
 					// The object's: recorded before it is deleted, so that a
 					// retry knows what is gone.
 					status, _, _ := unstructured.NestedMap(obj.Object, "status")
@@ -515,7 +516,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		// or is cut by a restart, then still takes its match.
 		unique := k.ID.Find != nil && k.ID.Find.Unique != ""
 		if unique && k.Create.Await != nil {
-			in.accepted(ctx)
+			in.accepted(ctx, api, params, body)
 		}
 		if err := r.await(ctx, api, k.Create, resp); err != nil {
 			if errors.Is(err, errOperationFailed) {
@@ -558,7 +559,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		if id == nil && k.ID.Find != nil {
 			// The create answered no ID (an asynchronous bulk add): find it.
 			if k.ID.Find.Unique != "" {
-				in.accepted(ctx)
+				in.accepted(ctx, api, params, body)
 			}
 			got, err := r.foundMade(ctx, api, params, body)
 			if err != nil {
@@ -867,7 +868,7 @@ func (r *Reconciler) noneFound(ctx context.Context, api *rest.Client, params map
 		return err
 	}
 	if in := intentFrom(ctx); in != nil && createPending(in.obj) {
-		if r.acceptedUnique(in.obj) {
+		if r.acceptedUnique(in.obj, api, params, body) {
 			params[k.ID.Param] = id
 			in.answered()
 			return nil

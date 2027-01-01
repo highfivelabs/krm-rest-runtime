@@ -280,7 +280,7 @@ func (r *Reconciler) observe(ctx context.Context, api *rest.Client, obj *unstruc
 		return r.fail(ctx, obj, "NotFound", fmt.Errorf("read %s: %w", readPath, err), recorded)
 	}
 	if err != nil {
-		return r.fail(ctx, obj, "ReadFailed", fmt.Errorf("read: %w", err), params)
+		return r.fail(ctx, obj, "ReadFailed", fmt.Errorf("read: %w", err), recorded)
 	}
 	obs = r.unwrap(resp)
 	norm, skip := r.normalize(body, obs), r.skip(obs)

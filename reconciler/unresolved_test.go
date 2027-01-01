@@ -253,9 +253,14 @@ func TestUnreadAdoptIDIsNeverRecorded(t *testing.T) {
 // create.
 func TestObserveRecordsNoMatch(t *testing.T) {
 	k := foundItem()
+	broken := true
 	sent, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/items" {
 			_, _ = io.WriteString(w, `{"items":[{"id":"x1","name":"a"}]}`)
+			return
+		}
+		if broken {
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		_, _ = io.WriteString(w, `{"id":"x1","name":"a"}`)
@@ -263,6 +268,11 @@ func TestObserveRecordsNoMatch(t *testing.T) {
 	r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"name": "a"})
 	ctx := context.Background()
 	annotateAll(t, c, &k, req, map[string]string{AnnReconcilePolicy: PolicyObserve, AnnCreating: ""})
+	_, _ = r.Reconcile(ctx, req)
+	if id, _, _ := unstructured.NestedString(objectOf(t, c, &k, req).Object, "status", "id"); id != "" {
+		t.Fatalf("read failed: id %q", id)
+	}
+	broken = false
 	_, _ = r.Reconcile(ctx, req)
 	obj := objectOf(t, c, &k, req)
 	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
@@ -348,6 +358,53 @@ func annotateAll(t *testing.T, c client.Client, k *descriptor.Kind, req ctrl.Req
 	for name, value := range set {
 		if value != "" || name == AnnCreating {
 			reannotate(t, c, k, req, name, value)
+		}
+	}
+}
+
+// An accepted create takes a unique match only of what was looked up when it
+// was accepted: after an edit of a matched field, what matches may be
+// another's, whether the object is synced or deleted.
+func TestAcceptedMatchIsOfTheAcceptedSpec(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		k := foundItem()
+		k.ID.Find.Unique = "the API's documentation"
+		listed := false
+		sent, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "POST":
+				_, _ = io.WriteString(w, `{}`)
+			case r.URL.Path == "/items" && listed:
+				_, _ = io.WriteString(w, `{"items":[{"id":"theirs","name":"b"}]}`)
+			case r.URL.Path == "/items":
+				_, _ = io.WriteString(w, `{"items":[]}`)
+			default:
+				_, _ = io.WriteString(w, `{"id":"theirs","name":"b"}`)
+			}
+		})
+		r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"name": "a"})
+		r.Wait = func(context.Context, time.Duration) error { return nil }
+		ctx := context.Background()
+		_, _ = r.Reconcile(ctx, req) // accepted, not listed in time
+		listed = true
+		obj := objectOf(t, c, &k, req)
+		if mark := obj.GetAnnotations()[AnnAccepted]; len(mark) != 64 {
+			t.Fatalf("mark %q", mark)
+		}
+		obj.Object["spec"] = map[string]any{"name": "b"}
+		if err := c.Update(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		if deleted {
+			if err := c.Delete(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, _ = r.Reconcile(ctx, req)
+		obj = objectOf(t, c, &k, req)
+		id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
+		if _, reason, _ := condOf(obj); id != "" || reason != CreateUnknownReason || sent.n["DELETE"] != 0 {
+			t.Errorf("deleted %v: id %q, %s, %v", deleted, id, reason, sent.n)
 		}
 	}
 }
