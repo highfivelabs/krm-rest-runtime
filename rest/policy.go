@@ -199,6 +199,15 @@ func HTTPClient(v *Vendor, p Policy) *http.Client {
 	return c
 }
 
+type noResendKey struct{}
+
+// WithoutResend marks a request that must not be sent twice (a create): a
+// redirect that would send it again is not followed, and is answered as the
+// error it is.
+func WithoutResend(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noResendKey{}, true)
+}
+
 // checkRedirect follows a redirect only to the same host, never from https
 // to http, and only where CheckURL allows it. A redirect to another host
 // would carry the vendor's credential headers there: net/http drops only
@@ -208,6 +217,10 @@ func checkRedirect(v *Vendor, p Policy) func(req *http.Request, via []*http.Requ
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
+		}
+		if req.Context().Value(noResendKey{}) != nil && req.Method != http.MethodGet && req.Method != http.MethodHead {
+			// A 307 or 308: following it would send the request again.
+			return http.ErrUseLastResponse
 		}
 		from := via[0].URL
 		if !strings.EqualFold(req.URL.Host, from.Host) {

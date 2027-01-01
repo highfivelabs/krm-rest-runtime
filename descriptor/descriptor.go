@@ -471,6 +471,12 @@ type Adopt struct {
 	// resource's own ID: the field holding the ID (a workspace's
 	// default_guardrail_id). Match may then be empty.
 	ID string `json:"id,omitempty"`
+	// Unique, on id.find only, says the vendor never holds two resources
+	// that match alike (it refuses the second, or the create replaces the
+	// first), and where the vendor says so. A create the API accepted and
+	// answered no ID for then takes the one match; without it the object
+	// waits for krm.hfl.dev/adopt-id.
+	Unique string `json:"unique,omitempty"`
 }
 
 // Then is a call that follows an update, built from what the update
@@ -1062,6 +1068,9 @@ func (k *Kind) validate() error {
 	}
 	if k.ID != nil && k.ID.Find != nil && (k.Shape != CRUD || k.Create == nil || k.ID.Find.Method != "GET" || len(k.ID.Find.Match) == 0) {
 		return fmt.Errorf("id.find is for a crud kind's create: a GET of the list and match")
+	}
+	if op := k.Create; op != nil && op.GraphQL != nil && op.GraphQL.Refusals != nil && op.GraphQL.Refusals.Source == "" {
+		return fmt.Errorf("create.graphql.refusals needs a source: where the vendor says it")
 	}
 	if k.ID != nil && k.ID.Match != "" && !strings.Contains(k.ID.Match, "{"+k.ID.Param+"}") {
 		return fmt.Errorf("id.match %q has no {%s}", k.ID.Match, k.ID.Param)

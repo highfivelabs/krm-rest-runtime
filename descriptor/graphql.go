@@ -40,11 +40,26 @@ type GraphQL struct {
 	// errors: [String!]!, createComplianceFramework/errors): a 200 whose
 	// list there is not empty failed, as does one with top-level errors.
 	Errors string `json:"errors,omitempty"`
+	// Refusals, on a create, is what the vendor documents as having made
+	// nothing, so that the create is sent again once the cause is put right.
+	// Without it, any error of a mutation that ran leaves the outcome unknown.
+	Refusals *Refusals `json:"refusals,omitempty"`
 	// Exists, on a read, is the field of the result (a slash path) that
 	// says whether the object exists: anything but true there is not found
 	// (GitLab answers project { isCatalogResource } whether or not the
 	// project is a CI/CD catalog resource).
 	Exists string `json:"exists,omitempty"`
+}
+
+// Refusals says which of a mutation's errors mean it made nothing: its own
+// errors (GraphQL.Errors) beside a null result, and top-level errors beside
+// null data whose every message holds one of Messages.
+type Refusals struct {
+	// Source is where the vendor says so.
+	Source string `json:"source"`
+	// Messages are parts of the top-level messages that refuse before
+	// anything is done (a missing right).
+	Messages []string `json:"messages,omitempty"`
 }
 
 // BodyTemplate is the variable template that stands for the whole body.

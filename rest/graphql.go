@@ -21,6 +21,11 @@ type GraphQLError struct {
 	// refused before anything ran (a parse or validation error). With it,
 	// even null, what was asked may have been done.
 	NotRun bool
+	// Null: the answer's data names what was asked and holds nothing there.
+	Null bool
+	// Refused: the vendor documents that these errors made nothing
+	// (descriptor.Refusals).
+	Refused bool
 }
 
 func (e *GraphQLError) Error() string {
@@ -70,8 +75,13 @@ func (c *Client) GraphQL(ctx context.Context, endpoint string, req map[string]an
 			b, _ := json.Marshal(resp)
 			notFound = c.Vendor.NotFound(http.StatusOK, b)
 		}
-		_, ran := resp["data"]
-		gerr.NotRun = !ran
+		data, ran := resp["data"].(map[string]any)
+		_, has := resp["data"]
+		gerr.NotRun = !has
+		gerr.Null = ran && len(data) > 0
+		for _, v := range data {
+			gerr.Null = gerr.Null && v == nil
+		}
 		if notFound {
 			return nil, fmt.Errorf("%w (%w)", ErrNotFound, gerr)
 		}

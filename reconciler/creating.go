@@ -34,6 +34,11 @@ const AnnCreating = "krm.hfl.dev/creating"
 
 const noteAdopt = "adopt:"
 
+// AnnAccepted is set beside AnnCreating when the API accepted the create and
+// answered no ID, on a kind whose lookup is unique (id.find.unique): the one
+// match is then the object's, whenever it is listed.
+const AnnAccepted = "krm.hfl.dev/create-accepted"
+
 // CreateUnknownReason is Ready's reason while a create's outcome is unknown.
 const CreateUnknownReason = "CreateOutcomeUnknown"
 
@@ -158,6 +163,7 @@ func (in *intent) begin(ctx context.Context) error {
 		ann = map[string]string{}
 	}
 	ann[AnnCreating] = noteOf(in.obj)
+	delete(ann, AnnAccepted)
 	in.obj.SetAnnotations(ann)
 	if err := in.r.Client.Update(ctx, in.obj); err != nil {
 		return fmt.Errorf("recording that a create is about to be sent: %w", err)
@@ -173,10 +179,32 @@ func (in *intent) end(ctx context.Context) {
 	}
 	ann := in.obj.GetAnnotations()
 	delete(ann, AnnCreating)
+	delete(ann, AnnAccepted)
 	in.obj.SetAnnotations(ann)
 	if err := in.r.Client.Update(ctx, in.obj); err != nil {
 		log.FromContext(ctx).Error(err, "removing "+AnnCreating)
 	}
+}
+
+// accepted records that the API accepted the create. Where that write fails,
+// a later sync asks for adopt-id.
+func (in *intent) accepted(ctx context.Context) {
+	if in == nil {
+		return
+	}
+	ann := in.obj.GetAnnotations()
+	ann[AnnAccepted] = "true"
+	in.obj.SetAnnotations(ann)
+	if err := in.r.Client.Update(ctx, in.obj); err != nil {
+		log.FromContext(ctx).Error(err, "setting "+AnnAccepted)
+	}
+}
+
+// acceptedUnique: a create of obj's was accepted, and what its lookup matches
+// can only be what it made.
+func (r *Reconciler) acceptedUnique(obj *unstructured.Unstructured) bool {
+	_, ok := obj.GetAnnotations()[AnnAccepted]
+	return ok && createPending(obj) && r.Kind.ID.Find != nil && r.Kind.ID.Find.Unique != ""
 }
 
 // answered says the create was answered with what it made.
@@ -205,7 +233,7 @@ func (in *intent) failed(ctx context.Context, err error) {
 	var limited *rest.RateLimitedError
 	var gql *rest.GraphQLError
 	var op *net.OpError
-	if errors.As(err, &gql) && !gql.NotRun {
+	if errors.As(err, &gql) && !gql.NotRun && !gql.Refused {
 		return // the mutation ran: its errors, "not found" included, may follow what it did
 	}
 	switch {

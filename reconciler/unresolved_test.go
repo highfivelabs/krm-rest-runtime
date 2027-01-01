@@ -115,6 +115,7 @@ func TestMatchAfterUncertainCreateIsNotTaken(t *testing.T) {
 // for as long as a read that finds nothing is.
 func TestAcceptedCreateIsLookedForAgain(t *testing.T) {
 	k := foundItem()
+	k.ID.Find.Unique = "the API's documentation"
 	made, lists := false, 0
 	sent, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -151,5 +152,77 @@ func TestUnknownCreateMessage(t *testing.T) {
 		if !strings.Contains(errCreateUnknown.Error(), want) {
 			t.Errorf("%q lacks %q", errCreateUnknown, want)
 		}
+	}
+}
+
+// An accepted create with no ID takes the one match only where the vendor
+// holds no two alike; else the match may be another's.
+func TestAcceptedCreateTakesOnlyAUniqueMatch(t *testing.T) {
+	for _, unique := range []string{"", "the API's documentation"} {
+		k := foundItem()
+		k.ID.Find.Unique = unique
+		made, listed := false, false
+		sent, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "POST":
+				made = true
+				_, _ = io.WriteString(w, `{}`)
+			case r.URL.Path == "/items" && made && listed:
+				_, _ = io.WriteString(w, `{"items":[{"id":"x1","name":"a"}]}`)
+			case r.URL.Path == "/items":
+				_, _ = io.WriteString(w, `{"items":[]}`)
+			default:
+				_, _ = io.WriteString(w, `{"id":"x1","name":"a"}`)
+			}
+		})
+		r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"name": "a"})
+		r.Wait = func(context.Context, time.Duration) error { return nil }
+		ctx := context.Background()
+		_, _ = r.Reconcile(ctx, req) // accepted, and not listed in time
+		listed = true
+		_, _ = r.Reconcile(ctx, req)
+		obj := objectOf(t, c, &k, req)
+		id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
+		status, reason, msg := condOf(obj)
+		if unique == "" && (id != "" || reason != CreateUnknownReason || !strings.Contains(msg, AnnAdoptID+`: "x1"`)) ||
+			unique != "" && (id != "x1" || status != "True" || len(obj.GetAnnotations()) != 0) || sent.n["POST"] != 1 {
+			t.Errorf("unique %q: id %q, Ready=%s %s: %s, %v %v", unique, id, status, reason, msg, obj.GetAnnotations(), sent.n)
+		}
+	}
+}
+
+// A unique match of an accepted create is recorded before it is deleted.
+func TestDeletionRecordsTheUniqueMatchFirst(t *testing.T) {
+	k := foundItem()
+	k.ID.Find.Unique = "the API's documentation"
+	var c client.Client
+	var req ctrl.Request
+	recorded, listed := "", false
+	sent, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST":
+			_, _ = io.WriteString(w, `{}`)
+		case r.Method == "DELETE":
+			recorded, _, _ = unstructured.NestedString(objectOf(t, c, &k, req).Object, "status", "id")
+		case listed:
+			_, _ = io.WriteString(w, `{"items":[{"id":"x1","name":"a"}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		}
+	})
+	var r *Reconciler
+	r, c, req = newTestReconciler(t, &k, srv.URL, map[string]any{"name": "a"})
+	r.Wait = func(context.Context, time.Duration) error { return nil }
+	ctx := context.Background()
+	_, _ = r.Reconcile(ctx, req)
+	listed = true
+	if err := c.Delete(ctx, objectOf(t, c, &k, req)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if sent.n["DELETE"] != 1 || recorded != "x1" {
+		t.Fatalf("%v, recorded %q", sent.n, recorded)
 	}
 }

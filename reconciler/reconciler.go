@@ -280,9 +280,26 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// be looked for. Nothing is deleted on a match alone.
 			cause := errCreateUnknown
 			if r.Kind.ID.Find != nil && params[r.Kind.ID.Param] == "" {
-				cause = r.lookedFor(ctx, api, params, specBody)
+				var id string
+				id, cause = r.lookedFor(ctx, api, params, specBody)
+				if id != "" && r.acceptedUnique(obj) {
+					// The object's: recorded before it is deleted, so that a
+					// retry knows what is gone.
+					status, _, _ := unstructured.NestedMap(obj.Object, "status")
+					if status == nil {
+						status = map[string]any{}
+					}
+					status["id"] = id
+					if err := r.writeStatus(ctx, obj, status); err != nil {
+						return ctrl.Result{}, err
+					}
+					params[r.Kind.ID.Param] = id
+					cause = nil
+				}
 			}
-			return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (or %s: %s, to leave whatever was made)", cause, AnnDeletionPolicy, DeletionPolicyAbandon), nil)
+			if cause != nil {
+				return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (or %s: %s, to leave whatever was made)", cause, AnnDeletionPolicy, DeletionPolicyAbandon), nil)
+			}
 		}
 		if err := del(ctx, api, params, applied(obj), specBody); err != nil {
 			if s := (*settlingErr)(nil); errors.As(err, &s) {
@@ -460,7 +477,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 			if err := in.begin(ctx); err != nil {
 				return nil, "", err
 			}
-			resp, err = GraphQLCall(ctx, api, k.Create, params, body)
+			resp, err = GraphQLCall(rest.WithoutResend(ctx), api, k.Create, params, body)
 		} else {
 			path, perr := rest.Expand(k.Create.Path, params)
 			if perr != nil {
@@ -475,7 +492,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 			if err := in.begin(ctx); err != nil {
 				return nil, "", err
 			}
-			resp, err = api.DoWith(ctx, k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, OpBody(k.Create, send, params, nil)), k.Create.HeadersOf(params))
+			resp, err = api.DoWith(rest.WithoutResend(ctx), k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, OpBody(k.Create, send, params, nil)), k.Create.HeadersOf(params))
 		}
 		if err != nil {
 			in.failed(ctx, err)
@@ -520,12 +537,18 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		}
 		if id == nil && k.ID.Find != nil {
 			// The create answered no ID (an asynchronous bulk add): find it.
+			if k.ID.Find.Unique != "" {
+				in.accepted(ctx)
+			}
 			got, err := r.foundMade(ctx, api, params, body)
 			if err != nil {
 				return nil, "", err
 			}
 			if got == "" {
-				return nil, "", fmt.Errorf("create: made, but not listed at %s yet", k.ID.Find.Path)
+				return nil, "", fmt.Errorf("create: accepted, but not listed at %s yet", k.ID.Find.Path)
+			}
+			if k.ID.Find.Unique == "" {
+				return nil, "", r.unproven(got)
 			}
 			id = got
 		}
@@ -824,6 +847,11 @@ func (r *Reconciler) noneFound(ctx context.Context, api *rest.Client, params map
 		return err
 	}
 	if in := intentFrom(ctx); in != nil && createPending(in.obj) {
+		if r.acceptedUnique(in.obj) {
+			params[k.ID.Param] = id
+			in.answered()
+			return nil
+		}
 		return r.unproven(id)
 	}
 	return fmt.Errorf("a %s holding what the spec sets exists already (%s), and this object has no record of making it: set %s: %q to take it over",
@@ -838,19 +866,19 @@ func (r *Reconciler) unproven(id string) error {
 }
 
 // lookedFor is why an object with an unresolved create is held, with what a
-// lookup shows of it.
-func (r *Reconciler) lookedFor(ctx context.Context, api *rest.Client, params map[string]string, specBody func() (map[string]any, error)) error {
+// lookup shows of it: the one match, if there is one.
+func (r *Reconciler) lookedFor(ctx context.Context, api *rest.Client, params map[string]string, specBody func() (map[string]any, error)) (string, error) {
 	body, err := specBody() // what the spec sets, as the create sent it
 	if err == nil {
 		var id string
 		if id, err = r.found(ctx, api, params, body); err == nil && id != "" {
-			return r.unproven(id)
+			return id, r.unproven(id)
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("%w (looking for it: %v)", errCreateUnknown, err)
+		return "", fmt.Errorf("%w (looking for it: %v)", errCreateUnknown, err)
 	}
-	return errCreateUnknown
+	return "", errCreateUnknown
 }
 
 // foundMade is found for a create just accepted that answered no ID: the

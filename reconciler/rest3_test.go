@@ -50,6 +50,8 @@ func TestIDFind(t *testing.T) {
 		ID: &descriptor.ID{Param: "id", From: "id", Find: &descriptor.Adopt{
 			Op:    descriptor.Op{Method: "GET", Path: "/lists/{list_id}/items", Query: map[string]string{"search": "{ip|asn}"}, Find: &descriptor.Find{List: "result"}},
 			Match: map[string]string{"ip": "{ip}", "asn": "{asn}"},
+			// An item appended again replaces itself.
+			Unique: "the API's documentation",
 		}},
 	}
 	var items []any

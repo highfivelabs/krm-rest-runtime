@@ -5,8 +5,11 @@ package reconciler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/highfivelabs/krm-rest-runtime/descriptor"
 	"github.com/highfivelabs/krm-rest-runtime/rest"
@@ -26,11 +29,16 @@ func GraphQLCall(ctx context.Context, api *rest.Client, op *descriptor.Op, param
 	}
 	data, err := api.GraphQL(ctx, op.Path, req, op.Headers)
 	if err != nil {
+		var gerr *rest.GraphQLError
+		if g.Refusals != nil && errors.As(err, &gerr) && gerr.Null {
+			gerr.Refused = allHold(gerr.Messages, g.Refusals.Messages)
+		}
 		return nil, err
 	}
 	if g.Errors != "" {
 		if errs, _ := descriptor.Dig(data, g.Errors).([]any); len(errs) > 0 {
-			gerr := &rest.GraphQLError{Operation: g.Operation}
+			gerr := &rest.GraphQLError{Operation: g.Operation,
+				Refused: g.Refusals != nil && g.Result != "" && descriptor.Dig(data, g.Result) == nil}
 			for _, e := range errs {
 				gerr.Messages = append(gerr.Messages, fmt.Sprint(e))
 			}
@@ -48,6 +56,16 @@ func GraphQLCall(ctx context.Context, api *rest.Client, op *descriptor.Op, param
 		return nil, nil
 	}
 	return descriptor.Dig(data, g.Result), nil
+}
+
+// allHold: every message holds one of parts.
+func allHold(messages, parts []string) bool {
+	for _, m := range messages {
+		if !slices.ContainsFunc(parts, func(p string) bool { return p != "" && strings.Contains(m, p) }) {
+			return false
+		}
+	}
+	return len(messages) > 0
 }
 
 // GraphQLRead reads a GraphQL kind's object: what its read's result holds,

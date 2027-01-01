@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -137,7 +138,11 @@ func one(t *testing.T, f *descriptor.File, k *descriptor.Kind, vendor *rest.Vend
 		return
 	}
 
-	// 1. Create.
+	// 1. Create. A kind whose lookup is not unique takes no match of a
+	// create that answered no ID: a person's adopt-id says which it is.
+	if k.ID != nil && k.ID.Find != nil && k.ID.Find.Unique == "" {
+		adoptMatch(t, c, r, req, gvk)
+	}
 	got := reconcile("create")
 	if api.Len() != 1 && k.Shape != descriptor.Settings {
 		t.Fatalf("create: fake holds %d objects, want 1: %v", api.Len(), api.Paths())
@@ -367,6 +372,30 @@ func storedPath(t *testing.T, api *apifake.Server, k *descriptor.Kind, obj *unst
 	}
 	return p
 }
+
+// adoptMatch creates, and where the object then names a match it will not
+// take by itself, answers it with adopt-id.
+func adoptMatch(t *testing.T, c client.Client, r *reconciler.Reconciler, req ctrl.Request, gvk schema.GroupVersionKind) {
+	t.Helper()
+	ctx := context.Background()
+	_, _ = r.Reconcile(ctx, req)
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(gvk)
+	if err := c.Get(ctx, req.NamespacedName, got); err != nil {
+		t.Fatalf("create: get: %v", err)
+	}
+	status, reason, msg := ready(got)
+	m := namedMatch.FindStringSubmatch(msg)
+	if status == "True" || reason != reconciler.CreateUnknownReason || m == nil {
+		return
+	}
+	got.SetAnnotations(map[string]string{reconciler.AnnAdoptID: m[1]})
+	if err := c.Update(ctx, got); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+}
+
+var namedMatch = regexp.MustCompile(regexp.QuoteMeta(reconciler.AnnAdoptID) + `: "([^"]+)"`)
 
 func bodyOf(k *descriptor.Kind, spec map[string]any) map[string]any {
 	out := map[string]any{}
