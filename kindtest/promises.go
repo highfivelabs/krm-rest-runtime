@@ -119,9 +119,10 @@ func Promises(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[str
 			ran, skipped := 0, ""
 			start, calls := time.Now(), 0
 			refuses := newWorld(f, k, vendor, hooks[k.Kind], k8s, 0).refusesChange()
+			keeps := newWorld(f, k, vendor, hooks[k.Kind], k8s, -1).refusesAdoption()
 			for seed := first; seed < first+seeds; seed++ {
 				w := newWorld(f, k, vendor, hooks[k.Kind], k8s, seed)
-				w.refuses = refuses
+				w.refuses, w.unadoptable = refuses, keeps
 				if why := w.run(); why != "" {
 					skipped = why
 					break
@@ -151,7 +152,7 @@ func Promises(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[str
 			if skipped != "" {
 				t.Skipf("%s.%s is not held to the promises: %s", k.Kind, k.Group, skipped)
 			}
-			t.Logf("%d seeds, %d reconciles in %s: %d converged by themselves, %d ask for a change the kind cannot make, %d asked a person and were resolved, %d stay beside another's; not Ready when the faults stopped, by reason: %v",
+			t.Logf("%d seeds, %d reconciles in %s: %d converged by themselves, %d end where the kind cannot go (a change or an adoption), %d asked a person and were resolved, %d stay beside another's; not Ready when the faults stopped, by reason: %v",
 				ran, calls, time.Since(start).Round(time.Millisecond), converged, cannot, resolved, left, unresolved)
 			var names []string
 			for p := range found {
@@ -285,6 +286,9 @@ type world struct {
 	// changed: the spec was changed during the run; refuses: the kind does
 	// not reach that change even with no fault.
 	changed, refuses bool
+	// unadoptable: the kind does not reach Ready by adopt-id even with no
+	// fault (it needs what no read shows).
+	unadoptable bool
 
 	reconciles int
 	broken     map[string]string
@@ -747,6 +751,31 @@ func (w *world) refusesChange() bool {
 	return status != "True"
 }
 
+// refusesAdoption takes the sample over by adopt-id, with no fault: whether
+// the kind does not reach Ready so.
+func (w *world) refusesAdoption() bool {
+	w.start()
+	defer w.srv.Close()
+	w.calm = true
+	must(w.raw.Create(context.Background(), w.object("sample")))
+	r := w.reconcile(w.reconciler())
+	u := w.current()
+	id, _, _ := unstructured.NestedString(u.Object, "status", "id")
+	if status, _, _ := ready(u); id == "" || status != "True" {
+		return false
+	}
+	u.Object["status"] = map[string]any{}
+	must(w.raw.Status().Update(context.Background(), u))
+	u = w.current()
+	u.SetAnnotations(map[string]string{reconciler.AnnAdoptID: id})
+	must(w.raw.Update(context.Background(), u))
+	for range calmRounds {
+		r = w.reconcile(r)
+	}
+	status, _, _ := ready(w.current())
+	return status != "True"
+}
+
 // run plays the seed; it answers why the kind cannot be played, if it cannot.
 func (w *world) run() string {
 	ctx := context.Background()
@@ -917,8 +946,8 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 	_, reason, msg = ready(w.current())
 	ended := endLeft
 	switch {
-	case cannot(reason):
-		ended = endCannot // resolved, and then the change it asks for
+	case cannot(reason), w.unadoptable && reason != reconciler.CreateUnknownReason && len(w.live()) == 1:
+		ended = endCannot // resolved, and then what the kind cannot do
 	case !another && !w.stranger || len(w.live()) > 0:
 		w.breaks("converges", "a person could not resolve it: %s: %s", reason, msg)
 	}
