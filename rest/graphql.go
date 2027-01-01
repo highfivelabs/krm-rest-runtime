@@ -17,6 +17,9 @@ import (
 type GraphQLError struct {
 	Operation string
 	Messages  []string
+	// Partial: the answer carries the result too, so what was asked may
+	// have been done.
+	Partial bool
 }
 
 func (e *GraphQLError) Error() string {
@@ -68,6 +71,10 @@ func (c *Client) GraphQL(ctx context.Context, endpoint string, req map[string]an
 		}
 		if notFound {
 			return nil, ErrNotFound
+		}
+		data, _ := resp["data"].(map[string]any)
+		for _, v := range data {
+			gerr.Partial = gerr.Partial || v != nil
 		}
 		return nil, gerr
 	}

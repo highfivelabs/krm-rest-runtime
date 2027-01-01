@@ -24,7 +24,8 @@ import (
 )
 
 // AnnCreating is set by the controller just before it sends a create. Its
-// value is the status.id the object had then (none, before the first).
+// value is the status.id the object had then (none, before the first), or,
+// with no ID but an adopt-id, "adopt:" and that adopt-id.
 const AnnCreating = "krm.hfl.dev/creating"
 
 // CreateUnknownReason is Ready's reason while a create's outcome is unknown.
@@ -40,8 +41,18 @@ func createPending(obj *unstructured.Unstructured) bool {
 	if !ok {
 		return false
 	}
+	return was == noteOf(obj)
+}
+
+// noteOf is what a create sent now would be noted as. With no ID yet, an
+// adopt-id set or changed after the note was made answers it; one that was
+// already there (a kind that replaces what it adopted) does not.
+func noteOf(obj *unstructured.Unstructured) string {
 	id, _, _ := unstructured.NestedString(obj.Object, "status", "id")
-	return id == was && (id != "" || obj.GetAnnotations()[AnnAdoptID] == "")
+	if adopt := obj.GetAnnotations()[AnnAdoptID]; id == "" && adopt != "" {
+		return "adopt:" + adopt
+	}
+	return id
 }
 
 // intent is one reconcile's note of the create it sends.
@@ -75,7 +86,7 @@ func (in *intent) begin(ctx context.Context) error {
 	if ann == nil {
 		ann = map[string]string{}
 	}
-	ann[AnnCreating], _, _ = unstructured.NestedString(in.obj.Object, "status", "id")
+	ann[AnnCreating] = noteOf(in.obj)
 	in.obj.SetAnnotations(ann)
 	if err := in.r.Client.Update(ctx, in.obj); err != nil {
 		return fmt.Errorf("recording that a create is about to be sent: %w", err)
@@ -125,7 +136,8 @@ func (in *intent) failed(ctx context.Context, err error) {
 	var op *net.OpError
 	switch {
 	case errors.Is(err, rest.ErrNotSent), errors.Is(err, rest.ErrNotFound),
-		errors.As(err, &limited), errors.As(err, &gql),
+		errors.As(err, &limited) && (limited.API == nil || limited.API.Status < 500),
+		errors.As(err, &gql) && !gql.Partial,
 		errors.As(err, &op) && op.Op == "dial",
 		errors.As(err, &api) && api.Status >= 400 && api.Status < 500 && api.Status != http.StatusRequestTimeout:
 		in.end(ctx)

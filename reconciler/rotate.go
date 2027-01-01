@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/highfivelabs/krm-rest-runtime/rest"
 )
@@ -193,4 +194,36 @@ func (r *Reconciler) deleteOnDelete(spec map[string]any) bool {
 	}
 	v, _ := spec[f].(bool)
 	return v
+}
+
+// revoke takes back a token just made whose value could not be written
+// where the spec says: its value is lost with this sync, so it is deleted and
+// the object is left as it was, rather than one more token staying live at
+// every retry. Where the delete fails, its ID is kept with those to retire.
+func (r *Reconciler) revoke(ctx context.Context, api *rest.Client, obj *unstructured.Unstructured, params map[string]string, rot *rotation, specBody func() (map[string]any, error)) {
+	idParam := r.Kind.ID.Param
+	made := params[idParam]
+	err := r.delete(ctx, api, params, applied(obj), specBody)
+	if rot.replacing != "" {
+		params[idParam] = rot.replacing
+	} else {
+		delete(params, idParam)
+	}
+	if err == nil || errors.Is(err, rest.ErrNotFound) {
+		// Nothing of this sync's create is left: a later one may be sent.
+		intentFrom(ctx).end(ctx)
+		return
+	}
+	log.FromContext(ctx).Error(hiddenFrom(ctx).err(err), "revoking a token that could not be written; kept with those to retire")
+	_, retired := rotationState(obj)
+	st, _, _ := unstructured.NestedMap(obj.Object, "status", RotationStatus)
+	if st == nil {
+		st = map[string]any{}
+	}
+	setRetired(st, append(retired, made))
+	if s, _ := obj.Object["status"].(map[string]any); s == nil {
+		obj.Object["status"] = map[string]any{}
+	}
+	_ = unstructured.SetNestedMap(obj.Object, st, "status", RotationStatus)
+	intentFrom(ctx).end(ctx)
 }

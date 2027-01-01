@@ -271,7 +271,15 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if r.Kind.Shape == descriptor.CRUD && r.Kind.Create != nil && createPending(obj) {
 			// What the create made, if anything, is not known: look for it
 			// where it can be looked for, else hold the object.
-			if r.Kind.ID.Find == nil || params[r.Kind.ID.Param] != "" || !r.foundFirst(r.withIntent(ctx, obj), api, params, map[string]any{}, &err) {
+			var body map[string]any
+			if r.Kind.ID.Find != nil && params[r.Kind.ID.Param] == "" {
+				// What the spec sets, as the create sent it: a match on less
+				// would be another's.
+				if body, err = specBody(); err != nil {
+					return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (it cannot be looked for: %v)", errCreateUnknown, err), nil)
+				}
+			}
+			if r.Kind.ID.Find == nil || params[r.Kind.ID.Param] != "" || !r.foundFirst(r.withIntent(ctx, obj), api, params, body, &err) {
 				return r.fail(ctx, obj, CreateUnknownReason, fmt.Errorf("%w (or %s: %s, to leave whatever was made)", errCreateUnknown, AnnDeletionPolicy, DeletionPolicyAbandon), nil)
 			}
 		}
@@ -357,6 +365,9 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if s := (*settlingErr)(nil); errors.As(err, &s) {
 		return r.settling(ctx, obj, params, s, hash)
 	}
+	if errors.Is(err, errAdoptNotThere) {
+		delete(params, r.Kind.ID.Param)
+	}
 	if errors.Is(err, errCreateUnknown) {
 		if _, ferr := r.fail(ctx, obj, CreateUnknownReason, err, nil); ferr != err {
 			return ctrl.Result{}, ferr
@@ -380,6 +391,9 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if len(r.Kind.SecretOutputs) > 0 {
 		if err := r.writeSecretOutputs(ctx, obj, spec, observed); err != nil {
+			if rot != nil && rot.made {
+				r.revoke(ctx, api, obj, params, rot, func() (map[string]any, error) { return body, nil })
+			}
 			return r.fail(ctx, obj, "SecretWriteFailed", err, params)
 		}
 	}
@@ -413,6 +427,11 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	return ctrl.Result{RequeueAfter: resyncAfter()}, r.ready(ctx, obj, params, observed, action, hash)
 }
+
+// errAdoptNotThere: what adopt-id names is not there. Its ID is not kept in
+// the status, or the next sync would take it for one the object made and is
+// now gone, and make another.
+var errAdoptNotThere = errors.New("not there")
 
 // sync creates, updates or leaves the resource, and returns what the API
 // reports afterwards.
@@ -566,7 +585,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		// Named by krm.hfl.dev/adopt-id, and not there: adopting never
 		// makes one, which would be a second resource beside the one the
 		// object was meant to take over.
-		return nil, "", fmt.Errorf("read: the %s krm.hfl.dev/adopt-id names (%s) is not there; nothing is created: %w", k.Kind, readPath, err)
+		return nil, "", fmt.Errorf("read: the %s krm.hfl.dev/adopt-id names (%s) is %w; nothing is created: %w", k.Kind, readPath, errAdoptNotThere, err)
 	case errors.Is(err, rest.ErrNotFound) && k.Shape == descriptor.CRUD:
 		// Deleted outside Kubernetes: create it again.
 		delete(params, k.ID.Param)
@@ -743,6 +762,9 @@ func (r *Reconciler) listed(ctx context.Context, api *rest.Client, a *descriptor
 			}
 		}
 		url = next
+	}
+	if url != "" {
+		return "", path, tooManyPages("a match for the spec")
 	}
 	return "", path, nil
 }
@@ -1932,7 +1954,17 @@ func FindPagedWith(ctx context.Context, api *rest.Client, k *descriptor.Kind, ur
 		}
 		url = next
 	}
+	if url != "" {
+		return nil, tooManyPages(want)
+	}
 	return nil, rest.ErrNotFound
+}
+
+// tooManyPages is the error for a list with more pages than are followed:
+// whether what was looked for is there is not known, which is not the same
+// as gone, and must not make a second one.
+func tooManyPages(want any) error {
+	return fmt.Errorf("the list has more than %d pages, so it is not known whether %v is there", MaxPages, want)
 }
 
 // WrapEnvelope is obj as a single answer of the kind holds it: inside its

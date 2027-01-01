@@ -29,6 +29,13 @@ in the pull requests (#1 to #34).
   the resource twice (HFL-1962). The object says `CreateOutcomeUnknown`
   until someone sets `krm.hfl.dev/adopt-id` or removes
   `krm.hfl.dev/creating`; deleting it waits too.
+- More ways a second resource was made, or another's deleted (HFL-1962): a
+  503 with `Retry-After`, a POST answered with a redirect and a GraphQL error
+  beside a result are no longer taken to mean the create did nothing; a
+  mistyped `adopt-id` is not kept and made new at the next sync; a rotating
+  token that cannot be written to its Secret is revoked; a list with more
+  pages than are followed is an error, not "gone"; and a deletion looks for
+  what the spec sets.
 - An example writes `<private-key-pem>` where a spec's sample holds a PEM
   private key, so secret scanners pass on a vendor's generated examples.
 

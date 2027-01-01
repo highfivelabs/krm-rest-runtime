@@ -37,7 +37,7 @@ func GraphQLCall(ctx context.Context, api *rest.Client, op *descriptor.Op, param
 					return nil, rest.ErrNotFound
 				}
 			}
-			gerr := &rest.GraphQLError{Operation: g.Operation}
+			gerr := &rest.GraphQLError{Operation: g.Operation, Partial: g.Result != "" && descriptor.Dig(data, g.Result) != nil}
 			for _, e := range errs {
 				gerr.Messages = append(gerr.Messages, fmt.Sprint(e))
 			}

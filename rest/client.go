@@ -314,6 +314,12 @@ func (c *Client) send(ctx context.Context, method, rawURL, path string, body any
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
+	if method == http.MethodPost && resp.Request != nil && resp.Request.Method != method && resp.StatusCode > 299 {
+		// The POST was answered with a redirect, which was followed with a
+		// GET: what that GET answers says nothing of what the POST did, so
+		// it is not given as a status or as not found.
+		return nil, nil, fmt.Errorf("%s %s: redirected, and then answered %d: what the request did is not known", method, path, resp.StatusCode)
+	}
 	max := c.Policy.MaxResponse()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
