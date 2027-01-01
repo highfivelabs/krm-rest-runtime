@@ -93,19 +93,9 @@ A new secret also needs the runner's read access
 
 ## 5. Run it
 
-On a sentry-krm-extensions pull request, a maintainer comments, as the
-comment's first line:
-
-```text
-/ok-to-test-live sha=<the full head SHA> [kinds=A,B]
-```
-
-The run (`.github/workflows/hfl-live.yml`, from krm-ci) starts only if
-`hfl/security-review` passed on that SHA and the `live` environment's
-reviewers approve it. `kinds=` limits it to those kinds.
-
-Run locally instead, on an offload VM, as [../live.md](../live.md)
-("Running") describes:
+A person starts the run, on a VM with the live identity, as
+[../live.md](../live.md) ("Running") describes. In a sentry-krm-extensions
+checkout the VM runs:
 
 ```sh
 KRM_LIVE=1 go test -tags live -run TestEveryKindLive -v .
