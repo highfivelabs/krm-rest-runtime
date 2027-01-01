@@ -118,8 +118,10 @@ func Promises(t *testing.T, typesYAML []byte, vendor *rest.Vendor, hooks map[str
 			converged, resolved, left, cannot := 0, 0, 0, 0
 			ran, skipped := 0, ""
 			start, calls := time.Now(), 0
+			refuses := newWorld(f, k, vendor, hooks[k.Kind], k8s, 0).refusesChange()
 			for seed := first; seed < first+seeds; seed++ {
 				w := newWorld(f, k, vendor, hooks[k.Kind], k8s, seed)
+				w.refuses = refuses
 				if why := w.run(); why != "" {
 					skipped = why
 					break
@@ -280,6 +282,9 @@ type world struct {
 	// stranger: another made a resource like the object's during the run;
 	// taken: that resource holds the name the object's create would take.
 	allowed, stranger, taken bool
+	// changed: the spec was changed during the run; refuses: the kind does
+	// not reach that change even with no fault.
+	changed, refuses bool
 
 	reconciles int
 	broken     map[string]string
@@ -675,19 +680,36 @@ func ready(u *unstructured.Unstructured) (status, reason, message string) {
 	return "", "", ""
 }
 
-// run plays the seed; it answers why the kind cannot be played, if it cannot.
-func (w *world) run() string {
+func must(err error) {
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		panic(fmt.Sprintf("setup: %v", err))
+	}
+}
+
+// object is the kind's sample.
+func (w *world) object(name string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{"spec": w.spec()}}
+	u.SetGroupVersionKind(w.k.GVK())
+	u.SetNamespace(w.ns)
+	u.SetName(name)
+	return u
+}
+
+func (w *world) spec() map[string]any {
+	spec, _ := runtime.DeepCopyJSONValue(map[string]any(w.k.Sample)).(map[string]any)
+	if spec == nil {
+		spec = map[string]any{}
+	}
+	return spec
+}
+
+// start serves the vendor and makes what an object needs; stop with
+// w.srv.Close.
+func (w *world) start() {
 	ctx := context.Background()
 	w.api = apifake.New(w.f)
 	w.srv = httptest.NewServer(http.HandlerFunc(w.serve))
 	w.srv.Config.ErrorLog = nil
-	defer w.srv.Close()
-
-	must := func(err error) {
-		if err != nil && !apierrors.IsAlreadyExists(err) {
-			panic(fmt.Sprintf("setup: %v", err))
-		}
-	}
 	must(w.raw.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: w.ns}}))
 	creds := map[string][]byte{}
 	for _, key := range w.vendor.CredentialKeys {
@@ -700,22 +722,40 @@ func (w *world) run() string {
 	conn.SetNamespace(w.ns)
 	conn.SetName("default")
 	must(w.raw.Create(ctx, conn))
+	w.c = w.engine()
+}
 
-	spec := runtime.DeepCopyJSONValue(map[string]any(w.k.Sample)).(map[string]any)
-	if spec == nil {
-		spec = map[string]any{}
+// refusesChange plays the change a run makes, with no fault: whether the
+// kind does not reach it.
+func (w *world) refusesChange() bool {
+	w.start()
+	defer w.srv.Close()
+	w.calm = true
+	field := changeable(w.k, w.spec())
+	must(w.raw.Create(context.Background(), w.object("sample")))
+	r := w.reconcile(w.reconciler())
+	u := w.current()
+	if status, _, _ := ready(u); field == "" || status != "True" {
+		return false
 	}
-	object := func(name string) *unstructured.Unstructured {
-		u := &unstructured.Unstructured{Object: map[string]any{"spec": runtime.DeepCopyJSONValue(spec)}}
-		u.SetGroupVersionKind(w.k.GVK())
-		u.SetNamespace(w.ns)
-		u.SetName(name)
-		return u
+	_ = unstructured.SetNestedField(u.Object, "changed", "spec", field)
+	must(w.raw.Update(context.Background(), u))
+	for range calmRounds {
+		r = w.reconcile(r)
 	}
+	status, _, _ := ready(w.current())
+	return status != "True"
+}
+
+// run plays the seed; it answers why the kind cannot be played, if it cannot.
+func (w *world) run() string {
+	ctx := context.Background()
+	w.start()
+	defer w.srv.Close()
+	spec := w.spec()
 
 	// What it did not make: a resource alike in every field, made by another.
-	w.c = w.engine()
-	other := object("sample")
+	other := w.object("sample")
 	names := []string{idFrom(w.k), idParam(w.k)}
 	if w.k.ID != nil && w.k.ID.IsTemplate() {
 		names = []string{"name"}
@@ -746,10 +786,9 @@ func (w *world) run() string {
 		must(err)
 	}
 
-	must(w.raw.Create(ctx, object("sample")))
+	must(w.raw.Create(ctx, w.object("sample")))
 	w.calm = false
 	r := w.reconciler()
-	changed := false
 	field := changeable(w.k, spec)
 	for range chaosRounds {
 		r = w.reconcile(r)
@@ -764,8 +803,8 @@ func (w *world) run() string {
 		case p < 0.03 && u.GetDeletionTimestamp() == nil:
 			w.note("the object is deleted")
 			must(w.raw.Delete(ctx, u))
-		case p < 0.10 && field != "" && !changed && u.GetDeletionTimestamp() == nil:
-			changed = true
+		case p < 0.10 && field != "" && !w.changed && u.GetDeletionTimestamp() == nil:
+			w.changed = true
 			w.note("spec.%s is changed", field)
 			_ = unstructured.SetNestedField(u.Object, "changed", "spec", field)
 			must(w.raw.Update(ctx, u))
@@ -846,8 +885,8 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 	// What ends it short of the spec: another's resource holds what the spec
 	// sets, the kind cannot change what was changed, its deletion waits to
 	// be meant, or a create is unresolved, which only some faults lead to.
-	cannot := func(reason, msg string) bool {
-		return reason == "SyncFailed" && w.k.Update == nil && strings.Contains(msg, "cannot be updated in place")
+	cannot := func(reason string) bool {
+		return w.changed && w.refuses && reason != reconciler.CreateUnknownReason
 	}
 	another := w.taken && strings.Contains(msg, "HTTP 409")
 	for p := range w.foreign {
@@ -856,7 +895,7 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 	switch {
 	case another:
 	case reason == "DeletionProtected" && w.k.Protect != "":
-	case cannot(reason, msg):
+	case cannot(reason):
 		if len(w.broken) == 0 {
 			w.ended = endCannot
 		}
@@ -878,7 +917,7 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 	_, reason, msg = ready(w.current())
 	ended := endLeft
 	switch {
-	case cannot(reason, msg):
+	case cannot(reason):
 		ended = endCannot // resolved, and then the change it asks for
 	case !another && !w.stranger || len(w.live()) > 0:
 		w.breaks("converges", "a person could not resolve it: %s: %s", reason, msg)
