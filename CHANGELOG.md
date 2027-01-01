@@ -23,21 +23,38 @@ in the pull requests (#1 to #34).
 ### Fixed
 
 - A kind with `id.find` no longer takes over a resource that only matches the
-  spec: it reported it `Ready` and deleted it with the object (HFL-1962). Set
-  `krm.hfl.dev/adopt-id` to take one over.
+  spec: it reported it `Ready` and deleted it with the object (HFL-1962). That
+  holds after a create of unknown outcome too: the object names the match and
+  waits for `krm.hfl.dev/adopt-id`, and deleting it sends no delete for it.
 - A create whose answer or ID was lost is no longer sent again, which made
   the resource twice (HFL-1962). The object says `CreateOutcomeUnknown`
-  until someone sets `krm.hfl.dev/adopt-id` or removes
-  `krm.hfl.dev/creating`; deleting it waits too.
+  until someone sets `krm.hfl.dev/adopt-id`, or removes
+  `krm.hfl.dev/creating` once the vendor shows nothing and the request can no
+  longer finish; deleting it waits too. `adopt-id` also answers this for an
+  object that has a `status.id`, as a rotating token does.
+- At the change of version: an object with no `status.id` carries no note from
+  an older version, so look for its resource at the vendor before upgrading,
+  and set `krm.hfl.dev/adopt-id` on the object where there is one. Resolve
+  objects that say `CreateOutcomeUnknown` before downgrading: an older version
+  does not read `krm.hfl.dev/creating`.
 - More ways a second resource was made, or another's deleted (HFL-1962): a
-  503 with `Retry-After`, a POST answered with a redirect and a GraphQL error
-  beside a result are no longer taken to mean the create did nothing; a
-  mistyped `adopt-id` is not kept and made new at the next sync; a rotating
-  token that cannot be written to its Secret is revoked; a list with more
-  pages than are followed is an error, not "gone"; and a deletion looks for
-  what the spec sets.
+  503 with `Retry-After`, a POST answered with a redirect, a dial that fails
+  after a request was written and any GraphQL error of a mutation that ran
+  are no longer taken to mean the create did nothing; a mistyped `adopt-id`
+  is not kept and made new at the next sync; a rotating token that cannot be
+  written to its Secret is revoked, or recorded to be deleted first; a list
+  with more pages than are followed is an error, not "gone"; and a deletion
+  looks for what the spec sets.
+- A sync that changes nothing writes no status, and a condition's
+  `lastTransitionTime` moves only when its status does.
+
 - An example writes `<private-key-pem>` where a spec's sample holds a PEM
   private key, so secret scanners pass on a vendor's generated examples.
+
+### Changed
+
+- `rest.GraphQLError.Partial` is now `NotRun`: the answer carried no data, so
+  nothing ran. Code that reads `Partial` has to read `NotRun` instead.
 
 ## [0.33.0] - 2026-12-23
 

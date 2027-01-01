@@ -1061,12 +1061,13 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   Where the outcome is unknown (a timeout, a 5xx, the controller killed in
   between) the object is `Ready=False` (`CreateOutcomeUnknown`), no second
   create is sent, and a deletion waits: set `krm.hfl.dev/adopt-id` to what
-  was made, or remove the annotation if nothing was, or delete with
-  `deletion-policy: abandon`. A kind with `id.find` looks for it instead.
-- A kind with `id.find` never takes over what is only alike. Where a match
-  exists and no create of the object's is outstanding, nothing is created and
-  the object says which `krm.hfl.dev/adopt-id` would take it over. Where more
-  than one matches, none is taken.
+  was made; remove the annotation only once the vendor shows nothing it made
+  and the request can no longer finish; or delete with
+  `deletion-policy: abandon`.
+- A kind with `id.find` never takes over what is only alike, after an unknown
+  create either. Where a match exists, nothing is created or deleted and the
+  object says which `krm.hfl.dev/adopt-id` would take it over. Where more than
+  one matches, none is taken.
 - Four annotations, on any kind, let an object take over a resource that
   exists already, or hand it on, without making or deleting anything (a
   Terraform offramp, or moving a resource between clusters:
