@@ -668,6 +668,13 @@ func (r *liveRun) one(t *testing.T, f *descriptor.File, k *descriptor.Kind, lk *
 				failf("%s: no Ready condition", step)
 			}
 			cond, _ = conds[0].(map[string]any)
+			if step == "create" {
+				if set, err := answerMatch(ctx, c, k, got); err != nil {
+					failf("%s: %v", step, err)
+				} else if set {
+					continue
+				}
+			}
 			// An asynchronous object waits for its status (sql.settle).
 			if cond["reason"] == reconciler.SettlingReason && !r.now().After(settleBy) && !r.stalled() {
 				r.sleep(reconciler.SettleRetry)

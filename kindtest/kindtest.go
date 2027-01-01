@@ -373,8 +373,8 @@ func storedPath(t *testing.T, api *apifake.Server, k *descriptor.Kind, obj *unst
 	return p
 }
 
-// adoptMatch creates, and where the object then names a match it will not
-// take by itself, answers it with adopt-id.
+// adoptMatch creates, and answers a match the object will not take by
+// itself (answerMatch).
 func adoptMatch(t *testing.T, c client.Client, r *reconciler.Reconciler, req ctrl.Request, gvk schema.GroupVersionKind) {
 	t.Helper()
 	ctx := context.Background()
@@ -384,15 +384,30 @@ func adoptMatch(t *testing.T, c client.Client, r *reconciler.Reconciler, req ctr
 	if err := c.Get(ctx, req.NamespacedName, got); err != nil {
 		t.Fatalf("create: get: %v", err)
 	}
-	status, reason, msg := ready(got)
-	m := namedMatch.FindStringSubmatch(msg)
-	if status == "True" || reason != reconciler.CreateUnknownReason || m == nil {
-		return
-	}
-	got.SetAnnotations(map[string]string{reconciler.AnnAdoptID: m[1]})
-	if err := c.Update(ctx, got); err != nil {
+	if _, err := answerMatch(ctx, c, r.Kind, got); err != nil {
 		t.Fatalf("create: %v", err)
 	}
+}
+
+// answerMatch is what a person does for a kind whose lookup is not unique: an
+// object that names the match of a create that answered no ID gets its
+// adopt-id. It says whether it set one.
+func answerMatch(ctx context.Context, c client.Client, k *descriptor.Kind, got *unstructured.Unstructured) (bool, error) {
+	status, reason, msg := ready(got)
+	m := namedMatch.FindStringSubmatch(msg)
+	if k.ID == nil || k.ID.Find == nil || k.ID.Find.Unique != "" || status == "True" || reason != reconciler.CreateUnknownReason || m == nil {
+		return false, nil
+	}
+	ann := got.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	if ann[reconciler.AnnAdoptID] != "" {
+		return false, nil
+	}
+	ann[reconciler.AnnAdoptID] = m[1]
+	got.SetAnnotations(ann)
+	return true, c.Update(ctx, got)
 }
 
 var namedMatch = regexp.MustCompile(regexp.QuoteMeta(reconciler.AnnAdoptID) + `: "([^"]+)"`)
