@@ -553,6 +553,9 @@ type Param struct {
 	// .../entity/type/{typeName}/name/{qualifiedName}/tags/{tagName}, the
 	// create body's entityType, entityName and typeName).
 	InBody bool `json:"inBody,omitempty"`
+	// Movable: the vendor changes this one on a resource that exists, with
+	// the kind's update, so it is not part of the address (AddressFields).
+	Movable bool `json:"movable,omitempty"`
 }
 
 // In is the param's value in spec: its field, dotted for one nested in the

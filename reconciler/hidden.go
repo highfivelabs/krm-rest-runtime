@@ -282,6 +282,20 @@ func (r *Reconciler) hide(ctx context.Context, obj *unstructured.Unstructured, s
 			delete(status, "resolvedRefs")
 		}
 	}
+	if kept, ok := status[AddressStatus].(map[string]any); ok {
+		// What a refused reference gave goes from here too.
+		for f, v := range kept {
+			if _, ok := refs[f]; ok && hide[f] {
+				h.add(descriptor.Text(v))
+				if obj.GetDeletionTimestamp().IsZero() || !r.pathNeeds(spec, f) {
+					delete(kept, f)
+				}
+			}
+		}
+		if len(kept) == 0 {
+			delete(status, AddressStatus)
+		}
+	}
 	was, _, _ := unstructured.NestedStringSlice(obj.Object, "status", HiddenFields)
 	for _, f := range was {
 		p := strings.ReplaceAll(f, ".", "/")

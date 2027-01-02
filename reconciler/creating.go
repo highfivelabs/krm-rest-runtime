@@ -200,6 +200,9 @@ func (in *intent) begin(ctx context.Context) error {
 	if createPending(in.obj) {
 		return errCreateUnknown
 	}
+	if err := in.r.sending(ctx, in.obj); err != nil {
+		return fmt.Errorf("recording where a create is about to be sent: %w", err)
+	}
 	ann := in.obj.GetAnnotations()
 	if ann == nil {
 		ann = map[string]string{}

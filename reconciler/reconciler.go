@@ -213,6 +213,9 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return r.waitForRef(ctx, obj, w)
 	}
+	if ctx, err = r.useAddress(ctx, obj, spec); err != nil {
+		return r.fail(ctx, obj, "InvalidSpec", err, nil)
+	}
 	api, err := r.apiClient(ctx, obj, spec)
 	if err != nil {
 		return r.fail(ctx, obj, "ConnectionError", err, nil)
@@ -1898,6 +1901,9 @@ func (r *Reconciler) writeApplied(ctx context.Context, obj *unstructured.Unstruc
 	}
 	status["observedGeneration"] = obj.GetGeneration()
 	status["conditions"] = []any{cond}
+	if a := addressFrom(ctx); a != nil {
+		a.read = true
+	}
 	return r.writeStatus(ctx, obj, status)
 }
 
@@ -2007,6 +2013,7 @@ func (r *Reconciler) protected(ctx context.Context, obj *unstructured.Unstructur
 // taken out here (hide), and a condition whose status is unchanged keeps its
 // lastTransitionTime.
 func (r *Reconciler) writeStatus(ctx context.Context, obj *unstructured.Unstructured, status map[string]any) error {
+	addressFrom(ctx).record(obj, status)
 	_, herr := r.hide(ctx, obj, status)
 	storedFrom(ctx).keepTransitions(status)
 	if err := unstructured.SetNestedField(obj.Object, status, "status"); err != nil {
