@@ -532,7 +532,7 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		obs := r.unwrap(resp)
 		if k.ID.IsTemplate() {
 			// Named by more than one spec field (Snowflake's NAME(TYPE, ...)).
-			id, ok := k.ID.Compose(body)
+			id, ok := k.ID.Compose(sentBody(k, params, body))
 			if !ok {
 				return nil, "", fmt.Errorf("create: spec lacks a field of the ID %q", k.ID.From)
 			}
@@ -1382,7 +1382,7 @@ func (r *Reconciler) delete(ctx context.Context, api *rest.Client, params map[st
 	}
 	k.FillCurrent(prev, params) // {current.scope}: as the API last answered it
 	path, err := rest.Expand(k.Delete.Path, params)
-	if err != nil && strings.Contains(k.Delete.Path, "{current.") || len(prev) == 0 && sendsCurrent(k.Delete) {
+	if err != nil && strings.Contains(k.Delete.Path, "{current.") || lacksCurrent(k.Delete, params) {
 		// Named by what the API answered (a k6 schedule by its own ID),
 		// which the status lacks: read it now.
 		readPath, rerr := rest.Expand(k.Read.Path, params)
@@ -1408,7 +1408,11 @@ func (r *Reconciler) delete(ctx context.Context, api *rest.Client, params map[st
 			return err
 		}
 	}
-	send := DeleteBody(k, params, body)
+	body, gone, err := r.asWasMade(ctx, api, params, body, prev)
+	if err != nil || gone {
+		return err
+	}
+	send := Request(k, k.Delete, deleteFields(k, params, body))
 	if len(k.Delete.Carry) > 0 {
 		// The delete names what it deletes as the API has it now (a GitHub
 		// file's blob sha): read it first; the rest from the spec.
@@ -1427,7 +1431,7 @@ func (r *Reconciler) delete(ctx context.Context, api *rest.Client, params map[st
 		if from == nil {
 			from, _ = spec() // a Secret gone by now leaves only what the read has
 		}
-		send = Request(k, k.Delete, Carried(k.Delete, DeleteFields(k, params, body), r.unwrap(resp), from))
+		send = Request(k, k.Delete, Carried(k.Delete, deleteFields(k, params, body), r.unwrap(resp), from))
 	}
 	if _, err := api.DoWith(ctx, k.Delete.Method, rest.WithQuery(path, k.Delete.QueryOf(params)), send, k.Delete.HeadersOf(params)); err != nil && !errors.Is(err, rest.ErrNotFound) && !allowed(k.Delete, err) {
 		return err
@@ -1445,11 +1449,7 @@ func (r *Reconciler) notOverwriting(ctx context.Context, api *rest.Client, param
 	if !k.CreateOverwrites() || k.Rotate != nil || k.ID.Find != nil {
 		return nil
 	}
-	id, ok := specID(k, params, body)
-	if !ok {
-		// Or the create's own template names it from a path parameter.
-		id, ok = specID(k, params, OpBody(k.Create, body, params, nil))
-	}
+	id, ok := specID(k, params, sentBody(k, params, body))
 	if !ok {
 		return nil // the API names it: a create replaces nothing
 	}
@@ -1494,19 +1494,6 @@ func specID(k *descriptor.Kind, params map[string]string, body map[string]any) (
 	return "", false
 }
 
-// sendsCurrent says a header or query value of the call is of the resource
-// as the API has it ({current.*}).
-func sendsCurrent(op *descriptor.Op) bool {
-	for _, values := range []map[string]string{op.Headers, op.Query} {
-		for _, v := range values {
-			if strings.Contains(v, "{current.") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // DeleteBody is what a (non-assoc) kind's delete sends: the spec's body
 // where the delete sends it (Delete.SendBody: Grafana Asserts' thresholds),
 // else the delete's own fixed body (a delete that is a write: GitHub closes
@@ -1517,10 +1504,16 @@ func DeleteBody(k *descriptor.Kind, params map[string]string, specBody map[strin
 }
 
 // DeleteFields is the delete's body before Request shapes it (DeleteBody);
-// nil for none.
+// nil for none. The fields that name the resource say the recorded ID
+// (asMade), and are left out where it does not give them back.
 func DeleteFields(k *descriptor.Kind, params map[string]string, specBody map[string]any) map[string]any {
+	specBody, _ = asMade(k, params, specBody, nil)
+	return deleteFields(k, params, specBody)
+}
+
+// deleteFields is DeleteFields of a body already saying what was made.
+func deleteFields(k *descriptor.Kind, params map[string]string, specBody map[string]any) map[string]any {
 	op := k.Delete
-	specBody = asMade(k, params, specBody)
 	var body map[string]any
 	switch {
 	case op.SendBody:
@@ -1536,25 +1529,28 @@ func DeleteFields(k *descriptor.Kind, params map[string]string, specBody map[str
 	return body
 }
 
-// asMade is the spec's body with the field that names the resource
-// (ID.From) holding the recorded ID: a delete names what was made, whatever
-// the spec says by then.
-func asMade(k *descriptor.Kind, params map[string]string, specBody map[string]any) map[string]any {
-	if k.ID == nil || k.ID.Match != "" {
-		return specBody
+// asWasMade is the delete's spec body saying what was made (asMade), the
+// resource read first where its status does not settle that. gone: it is not
+// there to delete.
+func (r *Reconciler) asWasMade(ctx context.Context, api *rest.Client, params map[string]string, spec, prev map[string]any) (body map[string]any, gone bool, err error) {
+	k := r.Kind
+	body, unknown := asMade(k, params, spec, prev)
+	if len(unknown) == 0 {
+		return body, false, nil
 	}
-	id := params[k.ID.Param]
-	was, ok := specBody[k.ID.From]
-	if id == "" || !ok || IDString(was) == id {
-		return specBody
+	if readPath, err := rest.Expand(k.Read.Path, params); err == nil {
+		resp, err := r.read(ctx, api, readPath, params)
+		if errors.Is(err, rest.ErrNotFound) {
+			return nil, true, nil
+		} else if err != nil {
+			return nil, false, fmt.Errorf("read before delete: %w", err)
+		}
+		if body, unknown = asMade(k, params, spec, r.unwrap(resp)); len(unknown) == 0 {
+			return body, false, nil
+		}
 	}
-	out := maps.Clone(specBody)
-	if _, text := was.(string); text {
-		out[k.ID.From] = id
-	} else {
-		out[k.ID.From] = json.Number(id)
-	}
-	return out
+	return nil, false, fmt.Errorf("spec.%s no longer says what was made (%s %s), and neither that ID nor the resource gives it back, so no delete is sent: set it to what was applied, or set %s: %s to leave the resource",
+		strings.Join(unknown, ", spec."), k.Kind, params[k.ID.Param], AnnDeletionPolicy, DeletionPolicyAbandon)
 }
 
 // fillTemplates copies v with each string that holds templates filled

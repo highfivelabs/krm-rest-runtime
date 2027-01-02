@@ -35,6 +35,15 @@ in the pull requests (#1 to #34).
 
 ### Fixed
 
+- The ID looked for before a create that replaces is the one the request
+  writes, where the create's own body or request template overrides the
+  spec's field.
+- A delete that sends the spec names what was made also where the ID is a
+  template of spec fields, a nested field or named by the ID's parameter.
+  Where neither the recorded ID nor the resource gives the field back, no
+  delete is sent and the object says so.
+- A delete with a `{current.*}` header or query reads the resource first
+  where its status lacks that field, not only where the status is empty.
 - A delete that names what it removes by a field of the spec sends the
   recorded ID, not what the field says by then.
 - A delete whose header or query is of the current resource (`{current.*}`)

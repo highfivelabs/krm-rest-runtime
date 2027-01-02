@@ -112,6 +112,18 @@ func TestPromisesOfACreateThatReplaces(t *testing.T) {
   params: [{name: provider, field: provider}]
   id: {param: id, from: id}
   sample: {provider: north, owner: amy}
+- kind: Setting
+  group: catalog.example.hfl.dev
+  version: v1alpha1
+  plural: settings
+  shape: crud
+  create: {method: PUT, path: /v2/settings, body: {id: "{provider}"}}
+  read: {method: GET, path: "/v2/settings/{id}"}
+  update: {method: PUT, path: /v2/settings, body: {id: "{provider}"}}
+  delete: {method: DELETE, path: "/v2/settings/{id}"}
+  params: [{name: provider, field: provider}]
+  id: {param: id, from: id}
+  sample: {id: unused, provider: north, owner: amy}
 `)
 }
 
