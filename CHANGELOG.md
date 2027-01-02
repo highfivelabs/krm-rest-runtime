@@ -24,7 +24,9 @@ in the pull requests (#1 to #34).
 
 - The spec fields that say which vendor resource an object is (those filling
   a path parameter, or a query parameter or header of its read) no
-  longer change once it exists. `status.address` records them and every
+  longer change once it exists. A parameter sent in the request body is one
+  only where the read, the find, or an update or delete path or query names
+  it (or the delete of a kind with no update), and in an association. `status.address` records them and every
   later call uses it; while the spec says something else the object is
   `Ready=False, AddressChanged`, saying how to go back. An object made before
   this takes the present values at its next successful read. Generated CRDs

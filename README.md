@@ -1016,7 +1016,10 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 - A resource's address does not change once it exists: the spec fields that
   fill a path parameter, or a `{field}` template in a query parameter or
   header of its read (`descriptor.Kind.AddressFields`; an SQL
-  kind has its own checks). `status.address` records what each was when the
+  kind has its own checks). A parameter sent in the request body is one only
+  where something finds the object by it (the read, the find, an update or
+  delete path or query, or the delete of a kind with no update) or the kind
+  is an association: a value only written in a body may change. `status.address` records what each was when the
   resource was made ("" for one it was made without), after `fieldRefs` are
   resolved, and every later call uses that. While the spec names something
   else the object is `Ready=False, AddressChanged`, saying what changed and
