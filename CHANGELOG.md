@@ -20,6 +20,8 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+## [0.34.0] - 2027-01-01
+
 ### Removed
 
 - The `live-rerecord.yml` reusable workflow. No GitHub workflow holds a cloud,
