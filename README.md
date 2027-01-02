@@ -1002,6 +1002,7 @@ gone (remove its `draftNotes` entry; generation says so). Then run
 | `sql: {dir: sql}` | kinds of shape `sql` (see "SQL kinds"), one hand-written source each in `hack/gen/<dir>/*.yaml`: `kind`, `terraform` (gap types no other kind covers), `mode` (`object`, `set`, `grant`), `scope` for an object (`account`, `database`, `schema`: its name fields) or `id` (its own name fields: `[user, name]`), `group`, `warehouse: true` (a `warehouse` field the statements run in), `fields` (`type`, `required`, `enum` (also checked by the runtime for a keyword), `output`, `secret` (an output written to `spec.writeSecretRef`), `item` (`template`, `fields`, `sep`) for `object` and `objects`, `description`, `immutable` (a write-only field with no `alter`, which the CRD then refuses to change)), `create`, `createColumns`, `read` (`statement`, `match`, `properties`, `columns`, `listColumns`, `without`), `alter`, `unset`, `add`, `remove`, `delete`, `settle` (`field`, `ready`, `failed`, `busy`, `teardown` (`when`, `run`), `gone`, `timeout`: an object whose statements are asynchronous), `sample`. Statements come from the vendor's SQL reference and the pinned Terraform provider's SDK, which the source names |
 | `hardBlocks: {<type>: <reason>}` | Terraform gap types that will not be kinds (not a resource, a retired API, the owner's decision): no draft is made for them; the report and the README's generated "Not covered" list them (see "Draft kinds") |
 | `draftNotes: {<type>: <reason>}` | what keeps a gap type's draft from being a kind: its first open item, and its row in the README's generated "Not covered" |
+| `movable: {<Kind>: [<spec field>]}` | path parameters the vendor changes on a resource that exists, with the kind's update: left out of the locked address ("Conventions"). Only where the vendor's API reference says so |
 | `replaceOnChange: {query: {createMode: orReplace}, identity: [name], kinds: {Alert: {}, Function: {identity: [name, arguments]}}}` | the allowlist of kinds whose objects may opt in to re-creating in place (`spec.replaceOnChange`); each must be CRUD with no update, and its create must take the query. Kinds not listed get no such field (Snowflake) |
 
 ## Conventions
@@ -1012,6 +1013,17 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   single enum value.
 - Spec fields keep the vendor API's own names, so its API reference applies
   field for field. Path parameters are spec fields too.
+- A resource's address does not change once it exists: the spec fields that
+  fill a path parameter, or a `{field}` template in a query parameter or
+  header of its read or delete (`descriptor.Kind.AddressFields`; an SQL
+  kind has its own checks). `status.address` records what each was when the
+  resource was made ("" for one it was made without), after `fieldRefs` are
+  resolved, and every later call uses that. While the spec names something
+  else the object is `Ready=False, AddressChanged`, saying what changed and
+  how to go back: set it back, or delete the object and create another. The
+  CRD refuses the edit too, once `status.address` is there; a field moved to
+  `fieldRefs` is the reconciler's to compare. `overrides.movable` names a
+  path parameter the vendor can change with the kind's update.
 - `spec.secretRefs: {<field>: {name, key}}` fills body fields from Secrets;
   a dotted field fills one inside an object (Confluent's Flink connection's
   `spec.auth_data.data`, a JSON string of its credentials).

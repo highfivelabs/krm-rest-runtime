@@ -22,6 +22,20 @@ in the pull requests (#1 to #34).
 
 ### Changed
 
+- The spec fields that say which vendor resource an object is (those filling
+  a path parameter, or a query parameter or header of its read or delete) no
+  longer change once it exists. `status.address` records them and every
+  later call uses it; while the spec says something else the object is
+  `Ready=False, AddressChanged`, saying how to go back. An object made before
+  this takes the present values at its next successful read. Generated CRDs
+  refuse the edit at the API server too.
+  **What to do:** take this version and regenerate, so that the CRDs carry
+  the rules. Install the new CRDs before or with the new manager: an older
+  CRD lacks the rules, and the reconciler alone holds.
+  `overrides.movable: {<Kind>: [<field>]}` names a path parameter the vendor
+  changes with the kind's update.
+- `kindtest.Promises` also holds the engine to the address not changing
+  after creation.
 - A kind whose create replaces what is at its ID (a `PUT`, or the same
   request as its update) and whose ID the spec gives is read before it is
   created. One that is there is left as it is, and the object says to take it

@@ -1,0 +1,175 @@
+{
+ "apiVersion": "apiextensions.k8s.io/v1",
+ "kind": "CustomResourceDefinition",
+ "metadata": {
+  "annotations": {
+   "hfl.dev/api-path": "/items",
+   "hfl.dev/readiness": "fake",
+   "hfl.dev/terraform": ""
+  },
+  "name": "items.t.example.hfl.dev"
+ },
+ "spec": {
+  "group": "t.example.hfl.dev",
+  "names": {
+   "categories": [
+    "hfl",
+    "example"
+   ],
+   "kind": "Item",
+   "listKind": "ItemList",
+   "plural": "items",
+   "singular": "item"
+  },
+  "scope": "Namespaced",
+  "versions": [
+   {
+    "additionalPrinterColumns": [
+     {
+      "jsonPath": ".status.conditions[?(@.type==\"Ready\")].status",
+      "name": "Ready",
+      "type": "string"
+     },
+     {
+      "jsonPath": ".status.conditions[?(@.type==\"Ready\")].reason",
+      "name": "Reason",
+      "type": "string"
+     },
+     {
+      "jsonPath": ".metadata.creationTimestamp",
+      "name": "Age",
+      "type": "date"
+     }
+    ],
+    "name": "v1alpha1",
+    "schema": {
+     "openAPIV3Schema": {
+      "description": "Item: crud resource at /items. Terraform equivalent: . Fields keep the API's own names.",
+      "properties": {
+       "apiVersion": {
+        "type": "string"
+       },
+       "kind": {
+        "type": "string"
+       },
+       "metadata": {
+        "type": "object"
+       },
+       "spec": {
+        "properties": {
+         "attributes": {
+          "properties": {
+           "qualifiedName": {
+            "type": "string"
+           }
+          },
+          "type": "object"
+         },
+         "cf-region": {
+          "type": "string"
+         },
+         "fieldRefs": {
+          "additionalProperties": {
+           "properties": {
+            "apiVersion": {
+             "type": "string"
+            },
+            "fieldPath": {
+             "description": "Default status.id.",
+             "type": "string"
+            },
+            "kind": {
+             "type": "string"
+            },
+            "name": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "kind",
+            "name"
+           ],
+           "type": "object"
+          },
+          "description": "Fill spec fields from other objects in this namespace: {<field>: {kind, name, fieldPath}}. fieldPath defaults to status.id, taken once that object is Ready; apiVersion is needed only where the kind's name is in more than one group. Nothing is sent until every reference resolves.",
+          "maxProperties": 64,
+          "type": "object"
+         },
+         "name": {
+          "type": "string"
+         },
+         "num": {
+          "type": "integer"
+         },
+         "project": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "status": {
+        "properties": {
+         "address": {
+          "additionalProperties": {
+           "type": "string"
+          },
+          "type": "object"
+         },
+         "appliedHash": {
+          "type": "string"
+         },
+         "atProvider": {
+          "type": "object",
+          "x-kubernetes-preserve-unknown-fields": true
+         },
+         "conditions": {
+          "items": {
+           "type": "object",
+           "x-kubernetes-preserve-unknown-fields": true
+          },
+          "type": "array"
+         },
+         "id": {
+          "type": "string"
+         },
+         "observedGeneration": {
+          "type": "integer"
+         }
+        },
+        "type": "object",
+        "x-kubernetes-preserve-unknown-fields": true
+       }
+      },
+      "required": [
+       "spec"
+      ],
+      "type": "object",
+      "x-kubernetes-validations": [
+       {
+        "message": "spec.attributes.qualifiedName names where the resource is and cannot change once it exists: set it back, or delete this object and create another",
+        "rule": "!has(oldSelf.status) || !has(oldSelf.status.address) || !('attributes.qualifiedName' in oldSelf.status.address) || ((has(self.spec.attributes) && has(self.spec.attributes.qualifiedName)) ? ((has(oldSelf.spec.attributes) && has(oldSelf.spec.attributes.qualifiedName)) && self.spec.attributes.qualifiedName == oldSelf.spec.attributes.qualifiedName) || self.spec.attributes.qualifiedName == oldSelf.status.address['attributes.qualifiedName'] : !(has(oldSelf.spec.attributes) && has(oldSelf.spec.attributes.qualifiedName)) || oldSelf.status.address['attributes.qualifiedName'] == '' || (has(self.spec.fieldRefs) && 'attributes.qualifiedName' in self.spec.fieldRefs))"
+       },
+       {
+        "message": "spec.cf-region names where the resource is and cannot change once it exists: set it back, or delete this object and create another",
+        "rule": "!has(oldSelf.status) || !has(oldSelf.status.address) || !('cf-region' in oldSelf.status.address) || ((has(self.spec.cf__dash__region)) ? ((has(oldSelf.spec.cf__dash__region)) && self.spec.cf__dash__region == oldSelf.spec.cf__dash__region) || self.spec.cf__dash__region == oldSelf.status.address['cf-region'] : !(has(oldSelf.spec.cf__dash__region)) || oldSelf.status.address['cf-region'] == '' || (has(self.spec.fieldRefs) && 'cf-region' in self.spec.fieldRefs))"
+       },
+       {
+        "message": "spec.num names where the resource is and cannot change once it exists: set it back, or delete this object and create another",
+        "rule": "!has(oldSelf.status) || !has(oldSelf.status.address) || !('num' in oldSelf.status.address) || ((has(self.spec.num)) ? ((has(oldSelf.spec.num)) && self.spec.num == oldSelf.spec.num) || string(self.spec.num) == oldSelf.status.address['num'] : !(has(oldSelf.spec.num)) || oldSelf.status.address['num'] == '' || (has(self.spec.fieldRefs) && 'num' in self.spec.fieldRefs))"
+       },
+       {
+        "message": "spec.project names where the resource is and cannot change once it exists: set it back, or delete this object and create another",
+        "rule": "!has(oldSelf.status) || !has(oldSelf.status.address) || !('project' in oldSelf.status.address) || ((has(self.spec.project)) ? ((has(oldSelf.spec.project)) && self.spec.project == oldSelf.spec.project) || self.spec.project == oldSelf.status.address['project'] : !(has(oldSelf.spec.project)) || oldSelf.status.address['project'] == '' || (has(self.spec.fieldRefs) && 'project' in self.spec.fieldRefs))"
+       }
+      ]
+     }
+    },
+    "served": true,
+    "storage": true,
+    "subresources": {
+     "status": {}
+    }
+   }
+  ]
+ }
+}

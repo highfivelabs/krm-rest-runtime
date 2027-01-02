@@ -33,7 +33,11 @@ func parented() descriptor.Kind {
 // addressed is a created Item and every request sent since, as "METHOD URI".
 func addressed(t *testing.T, spec map[string]any) (*Reconciler, client.Client, ctrl.Request, *[]string) {
 	t.Helper()
-	k := parented()
+	return addressedAs(t, parented(), spec)
+}
+
+func addressedAs(t *testing.T, k descriptor.Kind, spec map[string]any) (*Reconciler, client.Client, ctrl.Request, *[]string) {
+	t.Helper()
 	var sent []string
 	_, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -174,8 +178,9 @@ func TestWhenTheAddressLocks(t *testing.T) {
 
 // A field the resource was made without is not sent once it is set.
 func TestAnAddressFieldFirstSetLater(t *testing.T) {
-	r, c, req, sent := addressed(t, map[string]any{"project": "p1"})
 	k, ctx := parented(), context.Background()
+	k.Read.Query, k.Delete.Query = map[string]string{"in": "{zone|project}"}, nil
+	r, c, req, sent := addressedAs(t, k, map[string]any{"project": "p1"})
 	edit(t, c, k, req, "z2", "zone")
 	if _, err := r.Reconcile(ctx, req); err != nil {
 		t.Fatal(err)
