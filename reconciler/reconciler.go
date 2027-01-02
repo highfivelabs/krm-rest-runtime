@@ -1447,6 +1447,10 @@ func (r *Reconciler) notOverwriting(ctx context.Context, api *rest.Client, param
 	}
 	id, ok := specID(k, params, body)
 	if !ok {
+		// Or the create's own template names it from a path parameter.
+		id, ok = specID(k, params, OpBody(k.Create, body, params, nil))
+	}
+	if !ok {
 		return nil // the API names it: a create replaces nothing
 	}
 	p := maps.Clone(params)
