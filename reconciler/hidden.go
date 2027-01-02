@@ -283,9 +283,11 @@ func (r *Reconciler) hide(ctx context.Context, obj *unstructured.Unstructured, s
 		}
 	}
 	if kept, ok := status[AddressStatus].(map[string]any); ok {
-		// What a refused reference gave goes from here too.
+		// What a refused reference gave goes from here too. What the spec
+		// itself said before it took a reference stays, and stays locked.
+		gave, _ := before["resolvedRefs"].(map[string]any)
 		for f, v := range kept {
-			if _, ok := refs[f]; ok && hide[f] {
+			if _, ok := refs[f]; ok && hide[f] && gave[f] != nil {
 				h.add(descriptor.Text(v))
 				if obj.GetDeletionTimestamp().IsZero() || !r.pathNeeds(spec, f) {
 					delete(kept, f)

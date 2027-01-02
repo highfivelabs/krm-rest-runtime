@@ -1015,7 +1015,7 @@ gone (remove its `draftNotes` entry; generation says so). Then run
   field for field. Path parameters are spec fields too.
 - A resource's address does not change once it exists: the spec fields that
   fill a path parameter, or a `{field}` template in a query parameter or
-  header of its read or delete (`descriptor.Kind.AddressFields`; an SQL
+  header of its read (`descriptor.Kind.AddressFields`; an SQL
   kind has its own checks). `status.address` records what each was when the
   resource was made ("" for one it was made without), after `fieldRefs` are
   resolved, and every later call uses that. While the spec names something

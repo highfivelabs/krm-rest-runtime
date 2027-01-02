@@ -2990,8 +2990,7 @@ def replace_op(cfg, per_kind, kind, r, upd, mk, create_op, sp):
 
 def address_fields(desc):
     """The spec fields that say which vendor resource an object is:
-    descriptor.Kind.AddressFields, the same list (kindtest holds the two
-    together)."""
+    descriptor.Kind.AddressFields, the same list."""
     if desc.get("sql") is not None:
         return []
     params = desc.get("params") or []
@@ -3004,8 +3003,6 @@ def address_fields(desc):
         ops = [desc.get("update"), desc.get("delete")]
     else:
         ops = [desc.get("read")]
-        if desc.get("shape") != "set" and not desc.get("element"):
-            ops += [desc.get("delete"), *(desc.get("beforeDelete") or [])]
     for op in ops:
         for v in [*((op or {}).get("query") or {}).values(), *((op or {}).get("headers") or {}).values()]:
             if "{current." in v:

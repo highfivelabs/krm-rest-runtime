@@ -5,6 +5,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -88,6 +89,10 @@ func TestAddressFields(t *testing.T) {
 	k := parented()
 	if got := k.AddressFields(); !slices.Equal(got, []string{"project", "zone"}) {
 		t.Fatalf("AddressFields: %v", got)
+	}
+	k.Delete.Query["message"] = "{message}" // says how to delete, not which
+	if got := k.AddressFields(); !slices.Equal(got, []string{"project", "zone"}) {
+		t.Fatalf("AddressFields with a delete's own template: %v", got)
 	}
 	k.Params[0].Movable = true
 	if got := k.AddressFields(); !slices.Equal(got, []string{"zone"}) {
@@ -190,5 +195,111 @@ func TestAnAddressFieldFirstSetLater(t *testing.T) {
 	}
 	if _, reason, message := ready(objectOf(t, c, &k, req)); reason != AddressChangedReason || !strings.Contains(message, "remove spec.zone") {
 		t.Fatalf("Ready %s %q", reason, message)
+	}
+}
+
+type failsUpdate struct {
+	client.Client
+	fail *bool
+}
+
+func (f failsUpdate) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if *f.fail {
+		return errors.New("conflict")
+	}
+	return f.Client.Update(ctx, obj, opts...)
+}
+
+// An address recorded for a create that was never sent does not hold the
+// spec: the correction is what is created.
+func TestAnUnsentCreateLeavesNoAddress(t *testing.T) {
+	var sent []string
+	_, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+		sent = append(sent, r.Method+" "+r.URL.RequestURI()+" ")
+		_, _ = io.WriteString(w, `{"id":"i1","name":"one"}`)
+	})
+	k, ctx := parented(), context.Background()
+	r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"project": "wrong", "zone": "z1", "name": "one"})
+	if _, err := r.Reconcile(ctx, req); err != nil { // the finalizer and the create, or only the former
+		t.Fatal(err)
+	}
+	obj := objectOf(t, c, &k, req)
+	unstructured.RemoveNestedField(obj.Object, "status")
+	if err := unstructured.SetNestedMap(obj.Object, map[string]any{"project": "wrong", "zone": "z1"}, "status", AddressStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Status().Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	sent = nil
+	edit(t, c, k, req, "right", "project")
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if !askedFor(sent, "POST", "/projects/right/items") || strings.Contains(strings.Join(sent, "\n"), "wrong") {
+		t.Fatalf("sent %v", sent)
+	}
+}
+
+// An object from before status.address is locked by the read, although the
+// update after it fails.
+func TestAReadLocksWhenTheUpdateFails(t *testing.T) {
+	var sent []string
+	_, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+		sent = append(sent, r.Method+" "+r.URL.RequestURI()+" ")
+		if r.Method == "PATCH" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"i1","name":"one"}`)
+	})
+	k, ctx := parented(), context.Background()
+	r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"project": "p1", "zone": "z1", "name": "one"})
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	obj := objectOf(t, c, &k, req)
+	unstructured.RemoveNestedField(obj.Object, "status", AddressStatus)
+	if err := c.Status().Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	edit(t, c, k, req, "two", "name")
+	_, _ = r.Reconcile(ctx, req)
+	if got, _, _ := unstructured.NestedStringMap(objectOf(t, c, &k, req).Object, "status", AddressStatus); got["project"] != "p1" {
+		t.Fatalf("status.address %v after %v", got, sent)
+	}
+}
+
+// Naming a reference that may not be followed, and then another parent, does
+// not get past the lock.
+func TestARefusedReferenceKeepsTheLock(t *testing.T) {
+	r, c, req, sent := addressed(t, map[string]any{"project": "p1", "zone": "z1", "name": "one"})
+	k, ctx := parented(), context.Background()
+	obj := objectOf(t, c, &k, req)
+	unstructured.RemoveNestedField(obj.Object, "spec", "project")
+	ref := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "x"}
+	if err := unstructured.SetNestedMap(obj.Object, ref, "spec", FieldRefs, "project"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r.Reconcile(ctx, req)
+	obj = objectOf(t, c, &k, req)
+	if got, _, _ := unstructured.NestedStringMap(obj.Object, "status", AddressStatus); got["project"] != "p1" {
+		t.Fatalf("status.address %v", got)
+	}
+	unstructured.RemoveNestedField(obj.Object, "spec", FieldRefs)
+	if err := unstructured.SetNestedField(obj.Object, "p2", "spec", "project"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(*sent, "\n"), "p2") {
+		t.Fatalf("sent %v", *sent)
 	}
 }

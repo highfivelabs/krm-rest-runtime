@@ -23,7 +23,7 @@ in the pull requests (#1 to #34).
 ### Changed
 
 - The spec fields that say which vendor resource an object is (those filling
-  a path parameter, or a query parameter or header of its read or delete) no
+  a path parameter, or a query parameter or header of its read) no
   longer change once it exists. `status.address` records them and every
   later call uses it; while the spec says something else the object is
   `Ready=False, AddressChanged`, saying how to go back. An object made before

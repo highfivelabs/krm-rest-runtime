@@ -21,7 +21,8 @@ def crd(props):
 
 class Address(unittest.TestCase):
     def test_fields(self):
-        self.assertEqual(krmgen.address_fields(KIND), ["project", "region", "zone"])
+        self.assertEqual(krmgen.address_fields(KIND), ["project", "zone"])  # not the delete's own header
+        self.assertEqual(krmgen.address_fields(dict(KIND, unread="no read")), ["project", "region", "zone"])
         self.assertEqual(krmgen.address_fields(dict(KIND, sql={})), [])
         self.assertEqual(krmgen.address_fields(dict(KIND, shape="assoc")), ["project"])
 
@@ -29,7 +30,7 @@ class Address(unittest.TestCase):
         c = crd({f: {"type": "string"} for f in ("project", "region", "zone")})
         krmgen.lock_addresses([KIND], [c])
         schema = c["spec"]["versions"][0]["schema"]["openAPIV3Schema"]
-        self.assertEqual(len(schema["x-kubernetes-validations"]), 3)
+        self.assertEqual(len(schema["x-kubernetes-validations"]), 2)
         self.assertIn("address", schema["properties"]["status"]["properties"])
 
     def test_movable(self):
@@ -37,7 +38,7 @@ class Address(unittest.TestCase):
         c = crd({f: {"type": "string"} for f in ("project", "region", "zone")})
         krmgen.lock_addresses([kind], [c], {"Item": ["project"]})
         self.assertTrue(kind["params"][0]["movable"])
-        self.assertEqual(len(c["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["x-kubernetes-validations"]), 2)
+        self.assertEqual(len(c["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["x-kubernetes-validations"]), 1)
         with self.assertRaises(SystemExit):
             krmgen.lock_addresses([kind], [c], {"Item": ["zone"]})
 
@@ -57,7 +58,8 @@ class Address(unittest.TestCase):
         path = os.path.join(os.path.dirname(__file__), "..", "crdcheck", "testdata", "address_crd.json")
         if os.environ.get("WRITE"):
             open(path, "w").write(got)
-        self.assertEqual(open(path).read(), got)
+        with open(path) as f:
+            self.assertEqual(f.read(), got)
 
 
 if __name__ == "__main__":

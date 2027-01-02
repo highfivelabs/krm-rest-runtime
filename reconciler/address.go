@@ -58,7 +58,10 @@ func (r *Reconciler) useAddress(ctx context.Context, obj *unstructured.Unstructu
 	a := &address{now: map[string]string{}}
 	a.recorded, _, _ = unstructured.NestedStringMap(obj.Object, "status", AddressStatus)
 	a.id, _, _ = unstructured.NestedString(obj.Object, "status", "id")
-	if a.recorded == nil {
+	hash, _, _ := unstructured.NestedString(obj.Object, "status", "appliedHash")
+	if a.recorded == nil || a.id == "" && hash == "" && !createPending(obj) {
+		// Nothing is known to exist, so the spec may still be corrected:
+		// a create that was never sent, or was refused, left this behind.
 		a.recorded = map[string]string{}
 	}
 	refs, _, _ := unstructured.NestedMap(spec, FieldRefs)

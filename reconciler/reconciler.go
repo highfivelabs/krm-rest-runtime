@@ -2062,7 +2062,14 @@ func (r *Reconciler) readRecheck(ctx context.Context, api *rest.Client, path str
 }
 
 // read GETs a resource; with Read.Find it lists and picks the element.
-func (r *Reconciler) read(ctx context.Context, api *rest.Client, path string, params map[string]string) (any, error) {
+func (r *Reconciler) read(ctx context.Context, api *rest.Client, path string, params map[string]string) (resp any, err error) {
+	defer func() {
+		// Read at the address: a status that keeps an ID keeps it too,
+		// whatever the rest of the sync does.
+		if a := addressFrom(ctx); a != nil && err == nil {
+			a.read = true
+		}
+	}()
 	op := r.Kind.Read
 	if op.GraphQL != nil {
 		return GraphQLRead(ctx, api, r.Kind, params)

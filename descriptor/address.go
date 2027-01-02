@@ -11,15 +11,16 @@ import (
 
 // AddressFields are the spec fields that say which vendor resource an
 // object is: those filling a path parameter, and those filling a {field}
-// template in a query parameter or header of the calls that read or delete
-// it. Once the resource exists they cannot change: the reconciler goes on
+// template in a query parameter or header of the read (for an unread kind,
+// of its update and delete). A template only a delete takes beside that
+// says how to delete, such as a commit message, and may change. Once the resource exists they cannot change: the reconciler goes on
 // using the ones it recorded (status.address), and the generated CRD
 // refuses the edit. A param marked movable is left out.
 //
 // A body field an assoc or element names itself by is not one: a change to
 // it takes what was applied out first. Nor is any field of an SQL kind,
 // which has checks of its own. gen/krmgen.py's address_fields makes the
-// same list, and kindtest.Addresses holds the two together.
+// same list.
 func (k *Kind) AddressFields() []string {
 	if k.SQL != nil {
 		return nil
@@ -44,12 +45,6 @@ func (k *Kind) AddressFields() []string {
 		ops = []*Op{k.Update, k.Delete}
 	default:
 		ops = []*Op{&k.Read}
-		if k.Shape != SetShape && k.Element == nil {
-			ops = append(ops, k.Delete)
-			for i := range k.BeforeDelete {
-				ops = append(ops, &k.BeforeDelete[i])
-			}
-		}
 	}
 	for _, op := range ops {
 		if op == nil {
