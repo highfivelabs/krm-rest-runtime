@@ -40,6 +40,18 @@ package kindtest
 // is a lost or a late answer. A 4xx to a create is taken, as HTTP has it, to
 // say that nothing was made.
 //
+// The resource it did not make has the object's own identity where the spec
+// cannot give it another (an ID of path fields, numbers or a member alone),
+// and a create of it is refused. Where the kind's create replaces what is
+// there (a PUT, or the same request as the update), the fake does as such a
+// vendor does and lets it, every fourth seed has the other at the object's
+// identity, and no other is played between the engine's look and its create,
+// which no client can guard. PROMISE_UPSERT=1 has every kind's vendor do
+// so, to see what rests on a create being refused.
+//
+// The spec is changed in one field of it: an ordinary one, or the one that
+// names the resource, or one ending _id. Path fields are not changed.
+//
 // PROMISE_SEEDS sets how many seeds each kind runs, PROMISE_SEED runs one.
 
 import (
@@ -56,6 +68,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -290,6 +303,11 @@ type world struct {
 	// stranger: another made a resource like the object's during the run;
 	// taken: that resource holds the name the object's create would take.
 	allowed, stranger, taken bool
+	// shared: that resource has the object's own identity, so that a create
+	// of the object's lands on it. upsert: the vendor lets it.
+	shared, upsert bool
+	// create is the last create the fake was sent, to send to another fake.
+	create func() *http.Request
 	// changed: the spec was changed during the run.
 	changed bool
 
@@ -321,6 +339,7 @@ func newWorld(f *descriptor.File, k *descriptor.Kind, vendor *rest.Vendor, hooks
 	if len(w.ns) > 63 {
 		w.ns = strings.TrimRight(w.ns[:63], "-")
 	}
+	w.upsert = k.CreateOverwrites() || os.Getenv("PROMISE_UPSERT") != ""
 	w.raw = cl.api
 	if w.raw == nil {
 		mapper := meta.NewDefaultRESTMapper(nil)
@@ -476,10 +495,11 @@ func (w *world) serve(rw http.ResponseWriter, req *http.Request) {
 	kinds := []string{"fail", "refuse", "crash-before"}
 	if write {
 		kinds = []string{"fail", "refuse", "lost", "late", "crash-before", "crash-after", "applied-fail"}
-		if creating {
+		switch {
+		case creating && !w.upsert:
 			kinds = append(kinds, "stranger")
-		} else {
-			kinds = append(kinds, "applied-refuse")
+		case !creating && (req.Method != http.MethodPut || !w.noted()):
+			kinds = append(kinds, "applied-refuse") // never a create: a refusal says nothing was made
 		}
 	}
 	x := w.fault(kinds...)
@@ -499,7 +519,7 @@ func (w *world) serve(rw http.ResponseWriter, req *http.Request) {
 	}
 	// A create refused because another's resource has the name changes
 	// nothing, and is tried again for as long as it has it.
-	if write && (!w.taken || req.Method != http.MethodPost) {
+	if write && !w.reads(req) && (!w.taken || !w.creates(req)) {
 		w.writes++
 	}
 	switch x {
@@ -570,9 +590,81 @@ func (w *world) apply(rw http.ResponseWriter, req *http.Request, body []byte) {
 	w.applyOnce(rw, req, body)
 }
 
+// creates says req is the kind's create.
+func (w *world) creates(req *http.Request) bool {
+	return w.k.Create != nil && req.Method == w.k.Create.Method && matches(w.k.Create.Path, req.URL.Path)
+}
+
+// reads says req is the kind's read, sent by POST: it writes nothing.
+func (w *world) reads(req *http.Request) bool {
+	return w.k.Read.Method == http.MethodPost && req.Method == http.MethodPost && matches(w.k.Read.Path, req.URL.Path)
+}
+
+var placeholder = regexp.MustCompile(`\{[^}]+\}`)
+
+// matches says path is one the template names.
+func matches(tmpl, path string) bool {
+	parts := placeholder.Split(tmpl, -1)
+	for i := range parts {
+		parts[i] = regexp.QuoteMeta(parts[i])
+	}
+	return regexp.MustCompile("^" + strings.Join(parts, "[^?]+") + "$").MatchString(path)
+}
+
+// refuses says the vendor refuses req: it would make what another's resource
+// holds the name of.
+func (w *world) refuses(req *http.Request) bool {
+	if !w.taken || !w.creates(req) {
+		return false
+	}
+	if !w.shared {
+		return w.noted()
+	}
+	for p := range w.foreign {
+		if _, ok := w.api.Get(p); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// collides says a create of the object's lands on what the create before it
+// made, asked of a fake of its own.
+func (w *world) collides() bool {
+	if w.create == nil {
+		return false
+	}
+	api := apifake.New(w.f)
+	api.ServeHTTP(httptest.NewRecorder(), w.create())
+	made := len(api.Paths())
+	again := httptest.NewRecorder()
+	api.ServeHTTP(again, w.create())
+	return made > 0 && len(api.Paths()) == made
+}
+
+// changes is the fields of the spec a run may change: an ordinary one, and
+// those that name a resource.
+func (w *world) changes(spec map[string]any) []string {
+	var out []string
+	if f := changeable(w.k, spec); f != "" {
+		out = append(out, f)
+	}
+	var named []string
+	for f, v := range bodyOf(w.k, spec) {
+		_, text := v.(string)
+		names := strings.HasSuffix(f, "_id") || w.k.ID != nil && (f == w.k.ID.From || f == w.k.ID.Param ||
+			strings.Contains(w.k.ID.From, "{"+f+"}"))
+		if text && names && !inPath(w.k, f) && !w.k.IsCreateOnly(f) && !w.k.IsStateField(f) && !slices.Contains(out, f) {
+			named = append(named, f)
+		}
+	}
+	sort.Strings(named)
+	return append(out, named...)
+}
+
 // another has someone else make the resource req would, just before it.
 func (w *world) another(req *http.Request, body []byte) {
-	if w.stranger || len(w.live()) > 0 {
+	if w.stranger || w.shared || len(w.live()) > 0 {
 		return
 	}
 	w.stranger = true
@@ -605,15 +697,33 @@ func (w *world) named() bool {
 }
 
 func (w *world) applyOnce(rw http.ResponseWriter, req *http.Request, body []byte) {
-	if w.taken && req.Method == http.MethodPost && w.noted() {
+	if w.refuses(req) {
 		http.Error(rw, `{"message":"the name is taken"}`, http.StatusConflict)
 		return
 	}
 	before := w.api.Paths()
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	req.ContentLength = int64(len(body))
-	w.api.ServeHTTP(rw, req)
-	if req.Method == http.MethodPost {
+	if w.creates(req) {
+		sent := req.Clone(context.Background())
+		w.create = func() *http.Request {
+			again := sent.Clone(context.Background())
+			again.Header.Del("Idempotency-Key")
+			again.Body = io.NopCloser(bytes.NewReader(body))
+			return again
+		}
+	}
+	answer := httptest.NewRecorder()
+	w.api.ServeHTTP(answer, req)
+	for h, v := range answer.Header() {
+		rw.Header()[h] = v
+	}
+	rw.WriteHeader(answer.Code)
+	_, _ = rw.Write(answer.Body.Bytes())
+	if w.shared && w.creates(req) && answer.Code < 300 && len(w.api.Paths()) == len(before) {
+		w.breaks("own", "%s %s replaced what it did not make", req.Method, req.URL.Path)
+	}
+	if req.Method == http.MethodPost || req.Method == http.MethodPut {
 		for _, p := range w.api.Paths() {
 			if !slices.Contains(before, p) {
 				w.made[p] = true
@@ -768,9 +878,11 @@ func (w *world) run() string {
 	if w.k.ID != nil && w.k.ID.IsTemplate() {
 		names = []string{"name"}
 	}
+	renamed := false
 	for _, id := range names {
-		if v, ok := spec[id].(string); ok && !inPath(w.k, id) {
+		if v, ok := spec[id].(string); ok && !inPath(w.k, id) && (!w.upsert || w.seed%4 != 0) {
 			_ = unstructured.SetNestedField(other.Object, "other-"+v, "spec", id)
+			renamed = true
 		}
 	}
 	must(w.raw.Create(ctx, other))
@@ -787,6 +899,8 @@ func (w *world) run() string {
 	if len(w.foreign) != 1 {
 		return fmt.Sprintf("its sample makes %d resources on the fake", len(w.foreign))
 	}
+	w.shared = !renamed && w.collides()
+	w.taken = w.shared && !w.upsert
 	w.made, w.trace, w.reconciles, w.writes, w.keys, w.broken = map[string]bool{}, nil, 0, 0, nil, map[string]string{}
 	got.SetFinalizers(nil)
 	must(w.raw.Update(ctx, got))
@@ -797,7 +911,10 @@ func (w *world) run() string {
 	must(w.raw.Create(ctx, w.object("sample")))
 	w.calm = false
 	r := w.reconciler()
-	field := changeable(w.k, spec)
+	field := ""
+	if fields := w.changes(spec); len(fields) > 0 {
+		field = fields[(w.seed/3)%len(fields)]
+	}
 	for range chaosRounds {
 		r = w.reconcile(r)
 		w.mu.Lock()
@@ -833,6 +950,20 @@ func (w *world) run() string {
 	}
 	w.end(r, field)
 	return ""
+}
+
+// anothers says msg is about what another's resource holds.
+func (w *world) anothers(msg string) bool {
+	if w.taken && (strings.Contains(msg, "HTTP 409") || strings.Contains(msg, "already in use")) ||
+		w.shared && strings.Contains(msg, "exists already") {
+		return true
+	}
+	for p := range w.foreign {
+		if strings.Contains(msg, "exists already ("+path.Base(p)+")") {
+			return true
+		}
+	}
+	return false
 }
 
 // settle reconciles on, and answers whether nothing more was written.
@@ -896,10 +1027,7 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 	cannot := func(reason string) bool {
 		return w.changed && w.noChange(field) && reason == "SyncFailed"
 	}
-	another := w.taken && strings.Contains(msg, "HTTP 409")
-	for p := range w.foreign {
-		another = another || strings.Contains(msg, "exists already ("+path.Base(p)+")")
-	}
+	another := w.anothers(msg)
 	switch {
 	case another:
 	case reason == "DeletionProtected" && w.k.Protect != "":
@@ -923,6 +1051,7 @@ func (w *world) end(r *reconciler.Reconciler, field string) {
 		return
 	}
 	_, reason, msg = ready(w.current())
+	another = another || w.anothers(msg) // the note is gone: the refusal shows
 	ended := endLeft
 	switch {
 	case cannot(reason), w.noAdoption() && reason == "SyncFailed" && len(w.live()) == 1:
@@ -957,6 +1086,10 @@ func (w *world) person() {
 		id, err := url.PathUnescape(path.Base(live[0]))
 		if err != nil {
 			id = path.Base(live[0])
+		}
+		if strings.HasPrefix(id, "body:") {
+			// The fake's own name for what a read names in its body.
+			id = id[strings.LastIndex(id, ":")+1:]
 		}
 		w.note("a person sets adopt-id %s", id)
 		ann[reconciler.AnnAdoptID] = id

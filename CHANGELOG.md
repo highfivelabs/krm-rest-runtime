@@ -20,6 +20,38 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Changed
+
+- A kind whose create replaces what is at its ID (a `PUT`, or the same
+  request as its update) and whose ID the spec gives is read before it is
+  created. One that is there is left as it is, and the object says to take it
+  over with `krm.hfl.dev/adopt-id`; before this the create overwrote it. A
+  recording made before this lacks that read, so a replay of such a kind
+  needs re-recording.
+- `kindtest.Promises` plays more: a resource not the object's at the
+  object's own identity, a vendor whose create replaces
+  (`PROMISE_UPSERT=1` for every kind), and edits of the fields that name a
+  resource or end `_id`.
+
+### Fixed
+
+- The ID looked for before a create that replaces, and the one recorded for
+  a create that answers none, are read from the request as it is sent: after
+  the create's own body or request template and what it writes beside the
+  body, not from the spec.
+- A delete built from the spec is rendered and its ID read the same way
+  before it is sent. Where it differs from the recorded one, it is rendered
+  again from the resource or the recorded ID; where that does not settle it,
+  no delete is sent and the object says so. A request that carries no ID is
+  sent only where the identifiers in it are the ones the resource has.
+- A delete with a `{current.*}` header or query reads the resource first
+  where its status lacks that field, not only where the status is empty.
+- A delete that names what it removes by a field of the spec sends the
+  recorded ID, not what the field says by then.
+- A delete whose header or query is of the current resource (`{current.*}`)
+  reads it first where nothing of it is recorded yet.
+- A member of a list of IDs taken over with `adopt-id` becomes Ready.
+
 ## [0.34.0] - 2027-01-01
 
 ### Removed

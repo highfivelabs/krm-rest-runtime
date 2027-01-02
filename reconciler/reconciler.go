@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -483,7 +484,10 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 	} else if err = r.noneFound(ctx, api, params, body); err != nil {
 		return nil, "", err
 	} else if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" {
-		var resp any
+		if err := r.notOverwriting(ctx, api, params, body); err != nil {
+			return nil, "", err
+		}
+		var resp, request any
 		in := intentFrom(ctx)
 		if k.Create.GraphQL != nil {
 			if err := in.begin(ctx); err != nil {
@@ -504,7 +508,8 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 			if err := in.begin(ctx); err != nil {
 				return nil, "", err
 			}
-			resp, err = api.DoWith(rest.WithoutResend(ctx), k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), Request(k, k.Create, OpBody(k.Create, send, params, nil)), k.Create.HeadersOf(params))
+			request = createRequest(k, params, send)
+			resp, err = api.DoWith(rest.WithoutResend(ctx), k.Create.Method, rest.WithQuery(path, k.Create.QueryOf(params)), request, k.Create.HeadersOf(params))
 		}
 		if err != nil {
 			in.failed(ctx, err)
@@ -528,7 +533,10 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		obs := r.unwrap(resp)
 		if k.ID.IsTemplate() {
 			// Named by more than one spec field (Snowflake's NAME(TYPE, ...)).
-			id, ok := k.ID.Compose(body)
+			id, ok := sentID(k, k.Create, params, request)
+			if !ok {
+				id, ok = k.ID.Compose(body) // the request names none of it
+			}
 			if !ok {
 				return nil, "", fmt.Errorf("create: spec lacks a field of the ID %q", k.ID.From)
 			}
@@ -546,9 +554,15 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 			// describe the response (Vault's {"data": {"method_id": ...}}).
 			id = descriptor.Dig(obs, k.ID.Param)
 		}
-		if id == nil {
-			// A key the caller chose: the body has it even when the response
-			// names it differently.
+		sentAs := false
+		if id == nil && k.Create.GraphQL == nil {
+			// A key the caller chose: the request has it even when the
+			// response does not. It is read from what was sent.
+			if got, ok := sentID(k, k.Create, params, request); ok {
+				id, sentAs = got, true
+			}
+		}
+		if id == nil && k.Create.GraphQL != nil {
 			for _, f := range []string{k.ID.From, k.ID.Param} {
 				if v, ok := body[f]; ok && fmt.Sprint(v) != "" {
 					id = v
@@ -576,7 +590,10 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 		if id == nil {
 			return nil, "", fmt.Errorf("create: response has no %q", k.ID.From)
 		}
-		part, ok := k.ID.Part(IDString(id))
+		part, ok := IDString(id), true
+		if !sentAs { // sentID has taken the part already
+			part, ok = k.ID.Part(part)
+		}
 		if !ok {
 			return nil, "", fmt.Errorf("create: %q is %q, which is not %s", k.ID.From, IDString(id), k.ID.Match)
 		}
@@ -1378,7 +1395,7 @@ func (r *Reconciler) delete(ctx context.Context, api *rest.Client, params map[st
 	}
 	k.FillCurrent(prev, params) // {current.scope}: as the API last answered it
 	path, err := rest.Expand(k.Delete.Path, params)
-	if err != nil && strings.Contains(k.Delete.Path, "{current.") {
+	if err != nil && strings.Contains(k.Delete.Path, "{current.") || lacksCurrent(k.Delete, params) {
 		// Named by what the API answered (a k6 schedule by its own ID),
 		// which the status lacks: read it now.
 		readPath, rerr := rest.Expand(k.Read.Path, params)
@@ -1404,7 +1421,8 @@ func (r *Reconciler) delete(ctx context.Context, api *rest.Client, params map[st
 			return err
 		}
 	}
-	send := DeleteBody(k, params, body)
+	render := func(b map[string]any) any { return Request(k, k.Delete, deleteFields(k, params, b)) }
+	var send any
 	if len(k.Delete.Carry) > 0 {
 		// The delete names what it deletes as the API has it now (a GitHub
 		// file's blob sha): read it first; the rest from the spec.
@@ -1423,12 +1441,53 @@ func (r *Reconciler) delete(ctx context.Context, api *rest.Client, params map[st
 		if from == nil {
 			from, _ = spec() // a Secret gone by now leaves only what the read has
 		}
-		send = Request(k, k.Delete, Carried(k.Delete, DeleteFields(k, params, body), r.unwrap(resp), from))
+		obs := r.unwrap(resp)
+		render = func(b map[string]any) any {
+			return Request(k, k.Delete, Carried(k.Delete, deleteFields(k, params, b), obs, from))
+		}
+		prev = obs
 	}
+	made, gone, err := r.asWasMade(ctx, api, params, body, prev, render)
+	if err != nil || gone {
+		return err
+	}
+	send = render(made)
 	if _, err := api.DoWith(ctx, k.Delete.Method, rest.WithQuery(path, k.Delete.QueryOf(params)), send, k.Delete.HeadersOf(params)); err != nil && !errors.Is(err, rest.ErrNotFound) && !allowed(k.Delete, err) {
 		return err
 	}
 	return nil
+}
+
+// notOverwriting reads, before a create that would replace what is there
+// (Kind.CreateOverwrites), at the ID the spec gives it. Nothing is written
+// over what the object has no record of making: one that is there is left,
+// and adopt-id takes it over. Where a create of the object's is unresolved,
+// what is there may be what it made or another's, and a person says which.
+func (r *Reconciler) notOverwriting(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) error {
+	k := r.Kind
+	if !k.CreateOverwrites() || k.Rotate != nil || k.ID.Find != nil {
+		return nil
+	}
+	id, ok := sentID(k, k.Create, params, createRequest(k, params, body))
+	if !ok {
+		return nil // the API names it: a create replaces nothing
+	}
+	p := maps.Clone(params)
+	p[k.ID.Param] = id
+	path, err := rest.Expand(k.Read.Path, p)
+	if err != nil {
+		return nil //nolint:nilerr // read by what only the create answers: nothing to look at
+	}
+	if _, err := r.read(ctx, api, path, p); errors.Is(err, rest.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("reading before create: %w", err)
+	}
+	if in := intentFrom(ctx); in != nil && createPending(in.obj) {
+		return r.unproven(id)
+	}
+	return fmt.Errorf("a %s exists already (%s), which this create would replace, and this object has no record of making it: set %s: %q to take it over",
+		k.Kind, id, AnnAdoptID, id)
 }
 
 // DeleteBody is what a (non-assoc) kind's delete sends: the spec's body
@@ -1441,8 +1500,18 @@ func DeleteBody(k *descriptor.Kind, params map[string]string, specBody map[strin
 }
 
 // DeleteFields is the delete's body before Request shapes it (DeleteBody);
-// nil for none.
+// nil for none. The fields that name the resource say the recorded ID
+// (asMade) where it gives them back.
 func DeleteFields(k *descriptor.Kind, params map[string]string, specBody map[string]any) map[string]any {
+	made, ok := asMade(k, params, specBody, nil, func(b map[string]any) any { return Request(k, k.Delete, deleteFields(k, params, b)) })
+	if ok {
+		specBody = made
+	}
+	return deleteFields(k, params, specBody)
+}
+
+// deleteFields is DeleteFields of the body as it is.
+func deleteFields(k *descriptor.Kind, params map[string]string, specBody map[string]any) map[string]any {
 	op := k.Delete
 	var body map[string]any
 	switch {
@@ -1457,6 +1526,31 @@ func DeleteFields(k *descriptor.Kind, params map[string]string, specBody map[str
 		body = RequestBody(op, specBody, params, nil)
 	}
 	return body
+}
+
+// asWasMade is the delete's spec body saying what was made (asMade), the
+// resource read first where its status does not settle that. gone: it is not
+// there to delete.
+func (r *Reconciler) asWasMade(ctx context.Context, api *rest.Client, params map[string]string, spec, prev map[string]any, render func(map[string]any) any) (body map[string]any, gone bool, err error) {
+	k := r.Kind
+	body, ok := asMade(k, params, spec, prev, render)
+	if ok {
+		return body, false, nil
+	}
+	// At the recorded ID: a not found here is of what was made.
+	if readPath, err := rest.Expand(k.Read.Path, params); err == nil {
+		resp, err := r.read(ctx, api, readPath, params)
+		if errors.Is(err, rest.ErrNotFound) {
+			return nil, true, nil
+		} else if err != nil {
+			return nil, false, fmt.Errorf("read before delete: %w", err)
+		}
+		if body, ok = asMade(k, params, spec, r.unwrap(resp), render); ok {
+			return body, false, nil
+		}
+	}
+	return nil, false, fmt.Errorf("the delete built from the spec no longer says what was made (%s %s), and neither that ID nor the resource gives it back, so no delete is sent: set the spec to what was applied, or set %s: %s to leave the resource",
+		k.Kind, params[k.ID.Param], AnnDeletionPolicy, DeletionPolicyAbandon)
 }
 
 // fillTemplates copies v with each string that holds templates filled
