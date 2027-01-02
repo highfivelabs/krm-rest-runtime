@@ -39,9 +39,11 @@ func TestUnrevokedTokenIsNeverForgotten(t *testing.T) {
 	for name, fails := range map[string]int{"recorded": 0, "not recorded": 2} {
 		t.Run(name, func(t *testing.T) {
 			k := rotatingToken()
+			left := 0
 			_, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
 				case "POST":
+					left = fails // the writes after the create fail
 					_, _ = io.WriteString(w, `{"id":"t1","token":"glc_x"}`)
 				case "DELETE":
 					w.WriteHeader(http.StatusInternalServerError)
@@ -53,7 +55,6 @@ func TestUnrevokedTokenIsNeverForgotten(t *testing.T) {
 			if err := c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "taken"}}); err != nil {
 				t.Fatal(err)
 			}
-			left := fails
 			r.Client = failing(c, &left)
 			_, _ = r.Reconcile(ctx, req)
 			obj := objectOf(t, c, &k, req)

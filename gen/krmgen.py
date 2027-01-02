@@ -2988,6 +2988,129 @@ def replace_op(cfg, per_kind, kind, r, upd, mk, create_op, sp):
     return op
 
 
+def address_fields(desc):
+    """The spec fields that say which vendor resource an object is:
+    descriptor.Kind.AddressFields, the same list."""
+    if desc.get("sql") is not None:
+        return []
+    params = desc.get("params") or []
+    movable = {p["field"] for p in params if p.get("movable")}
+    by_name = {p["name"] for p in params} | {(desc.get("id") or {}).get("param")}
+    out = {p["field"] for p in params
+           if not p.get("inBody") or desc.get("shape") == "assoc" or finds_by(desc, p)}
+    if desc.get("shape") == "assoc":
+        ops = []
+    elif desc.get("unread"):
+        ops = [desc.get("update"), desc.get("delete")]
+    else:
+        ops = [desc.get("read")]
+    for op in ops:
+        for v in [*((op or {}).get("query") or {}).values(), *((op or {}).get("headers") or {}).values()]:
+            if "{current." in v:
+                continue
+            for ref in re.findall(r"\{\+?([^{}]+)\}", v):
+                if "[]" not in ref and ref not in by_name:
+                    out.update(ref.split("|"))
+    return sorted(out - movable - {""})
+
+
+def finds_by(desc, p):
+    """Whether the object is found by body field p: Kind.findsBy, the same."""
+    names = {p["name"], p["field"]}
+    if ((desc.get("read") or {}).get("find") or {}).get("param") in names:
+        return True
+    # With no update, a delete that sends the spec, or carries the field,
+    # names it without a template.
+    delete = desc.get("delete")
+    if delete and desc.get("update") is None and (delete.get("sendBody") or p["field"] in delete.get("carry", [])):
+        return True
+
+    def without_body(op):
+        return {k: v for k, v in (op or {}).items() if k not in ("body", "request")}
+
+    rest = {k: v for k, v in desc.items() if k not in ("params", "sample", "terraform")}
+    if "create" in rest:
+        rest["create"] = without_body(rest["create"])
+    if rest.get("delete") is not None and rest.get("update") is not None:
+        rest["delete"] = without_body(rest["delete"])
+
+    def strings(v):
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                yield from strings(k)
+                yield from strings(x)
+        elif isinstance(v, list):
+            for x in v:
+                yield from strings(x)
+
+    return any(names & set(ref.split("|")) for s in strings(rest) for ref in re.findall(r"\{\+?([^{}]+)\}", s))
+
+
+def address_rules(fields, spec_schema):
+    """The CEL rules, for the CRD's root, that refuse a change of an address
+    field once status.address records it. The old value is allowed again
+    (that is the way back), and so is leaving the field to spec.fieldRefs:
+    what a reference resolves to is the reconciler's to check."""
+    rules = []
+    for f in fields:
+        parts, node, names = f.split("."), spec_schema, []
+        for part in parts:
+            p, name = (node.get("properties") or {}).get(part), cel_escape(part)
+            if p is None or name is None or not cel_typed(p):
+                break
+            node, names = p, names + [name]
+        if len(names) != len(parts) or node.get("type") not in ("string", "integer", "number", "boolean"):
+            continue  # CEL can't see it: the reconciler alone refuses
+
+        def has(obj):
+            return " && ".join(f"has({obj}.spec.{'.'.join(names[:i + 1])})" for i in range(len(names)))
+
+        at, was = ".".join(names), f"oldSelf.status.address['{f}']"
+        value = f"self.spec.{at}"
+        if node["type"] == "boolean":
+            value = f"({value} ? 'true' : 'false')"
+        elif node["type"] != "string":
+            value = f"string({value})"
+        gone = f"{was} == ''"
+        if "fieldRefs" in (spec_schema.get("properties") or {}):
+            gone += f" || (has(self.spec.fieldRefs) && '{f}' in self.spec.fieldRefs)"
+        rules.append({
+            "rule": f"!has(oldSelf.status) || !has(oldSelf.status.address) || !('{f}' in oldSelf.status.address)"
+                    f" || (({has('self')}) ? (({has('oldSelf')}) && self.spec.{at} == oldSelf.spec.{at}) || {value} == {was}"
+                    f" : !({has('oldSelf')}) || {gone})",
+            "message": f"spec.{f} names where the resource is and cannot change once it exists:"
+                       " set it back, or delete this object and create another",
+        })
+    return rules
+
+
+def lock_addresses(kinds, crds, movable=None):
+    """Adds each kind's address_rules, and status.address, to its CRD.
+    movable (vendor.yaml overrides.movable: {<Kind>: [<spec field>]}) names
+    the path parameters the vendor changes on a resource that exists, with
+    the kind's update."""
+    for kind, fields in (movable or {}).items():
+        mine = [p for k in kinds if k["kind"] == kind for p in (k.get("params") or [])]
+        for f in fields:
+            found = [p for p in mine if p["field"] == f]
+            if not found:
+                sys.exit(f"overrides.movable: {kind}: no path parameter takes spec.{f}")
+            for p in found:
+                p["movable"] = True
+    by = {(k["group"], k["kind"]): k for k in kinds}
+    for c in crds:
+        k = by.get((c["spec"]["group"], c["spec"]["names"]["kind"]))
+        if k is None:
+            continue
+        schema = c["spec"]["versions"][0]["schema"]["openAPIV3Schema"]
+        rules = address_rules(address_fields(k), schema["properties"]["spec"])
+        if rules:
+            schema["x-kubernetes-validations"] = rules
+            schema["properties"]["status"]["properties"]["address"] = {"type": "object", "additionalProperties": {"type": "string"}}
+
+
 def crd(group, kind, plural_, item, r, spec_schema, desc):
     tfs = ", ".join(r["tf"])
     return {
@@ -3114,6 +3237,7 @@ def main():
     cfg_path, out = sys.argv[1], sys.argv[2]
     cfg = yaml.load(open(cfg_path), Loader=L)
     f, crds, conn = build(cfg, os.path.dirname(os.path.abspath(cfg_path)))
+    lock_addresses(f["kinds"], crds, (cfg.get("overrides") or {}).get("movable"))
     crd_dir, draft_dir = os.path.join(out, "config", "crds"), os.path.join(out, "config", "crds", "drafts")
     os.makedirs(crd_dir, exist_ok=True)
     for d in (crd_dir, draft_dir):

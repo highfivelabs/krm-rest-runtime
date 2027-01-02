@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -459,7 +460,7 @@ func changeable(k *descriptor.Kind, spec map[string]any) string {
 	}
 	var cands []string
 	for f, v := range bodyOf(k, spec) {
-		if _, ok := v.(string); ok && !k.IsWriteOnly(f) && !k.IsCreateOnly(f) && !strings.HasSuffix(f, "_id") && !inPath(k, f) && !k.IsStateField(f) && !names(k, f) {
+		if _, ok := v.(string); ok && !k.IsWriteOnly(f) && !k.IsCreateOnly(f) && !strings.HasSuffix(f, "_id") && !inPath(k, f) && !slices.Contains(k.AddressFields(), f) && !k.IsStateField(f) && !names(k, f) {
 			if k.Update == nil && len(k.Actions) > 0 && !k.IsActionField(f) {
 				continue // changed only by its actions (Kind.Actions)
 			}

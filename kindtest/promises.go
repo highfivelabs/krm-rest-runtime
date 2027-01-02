@@ -3,7 +3,7 @@
 
 package kindtest
 
-// Promises holds the engine to four promises from outside it, under seeded
+// Promises holds the engine to five promises from outside it, under seeded
 // faults:
 //
 //	converges: once the faults stop, it reaches the spec, and in any case it
@@ -12,7 +12,10 @@ package kindtest
 //	own:       it never changes or deletes what it did not make;
 //	says:      Ready is True only where that is so, each time it is written,
 //	           and otherwise it says why; it leaves nothing behind without
-//	           saying so.
+//	           saying so;
+//	stays:     the address never changes after creation: once the object has
+//	           an ID, an edit of a field of its address (descriptor.Kind
+//	           AddressFields) is sent nowhere, on any later call.
 //
 // Reconcile is called directly and no watch events are delivered, so what a
 // write of the controller's own queues is not covered here: the reconciler's
@@ -50,7 +53,9 @@ package kindtest
 // so, to see what rests on a create being refused.
 //
 // The spec is changed in one field of it: an ordinary one, or the one that
-// names the resource, or one ending _id. Path fields are not changed.
+// names the resource, or one ending _id. Apart from that, a field of the
+// address is edited once the object has an ID, and set back when the faults
+// stop.
 //
 // PROMISE_SEEDS sets how many seeds each kind runs, PROMISE_SEED runs one.
 
@@ -486,6 +491,9 @@ func (w *world) serve(rw http.ResponseWriter, req *http.Request) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	body, _ := io.ReadAll(req.Body)
+	if strings.Contains(req.URL.String()+string(body), movedTo) {
+		w.breaks("stays", "%s %s %s was sent", req.Method, req.URL.RequestURI(), body)
+	}
 	write := req.Method != http.MethodGet && req.Method != http.MethodHead
 	drop := func() { panic(http.ErrAbortHandler) }
 	if w.dead {
@@ -654,12 +662,36 @@ func (w *world) changes(spec map[string]any) []string {
 		_, text := v.(string)
 		names := strings.HasSuffix(f, "_id") || w.k.ID != nil && (f == w.k.ID.From || f == w.k.ID.Param ||
 			strings.Contains(w.k.ID.From, "{"+f+"}"))
-		if text && names && !inPath(w.k, f) && !w.k.IsCreateOnly(f) && !w.k.IsStateField(f) && !slices.Contains(out, f) {
+		if text && names && !inPath(w.k, f) && !slices.Contains(w.k.AddressFields(), f) && !w.k.IsCreateOnly(f) && !w.k.IsStateField(f) && !slices.Contains(out, f) {
 			named = append(named, f)
 		}
 	}
 	sort.Strings(named)
 	return append(out, named...)
+}
+
+// movedTo is what an address field is edited to: nothing else holds it.
+const movedTo = "hfl-moved"
+
+// addressField is the path of one of the sample's address fields that holds
+// text, by the seed; nil when it has none.
+func (w *world) addressField(spec map[string]any) []string {
+	var have [][]string
+	for _, f := range w.k.AddressFields() {
+		p := strings.Split(f, ".")
+		if v, ok, _ := unstructured.NestedString(spec, p...); ok && v != "" {
+			have = append(have, p)
+		}
+	}
+	if len(have) == 0 {
+		return nil
+	}
+	return have[(w.seed/2)%len(have)]
+}
+
+func hasID(u *unstructured.Unstructured) bool {
+	id, _, _ := unstructured.NestedString(u.Object, "status", "id")
+	return id != ""
 }
 
 // another has someone else make the resource req would, just before it.
@@ -915,6 +947,9 @@ func (w *world) run() string {
 	if fields := w.changes(spec); len(fields) > 0 {
 		field = fields[(w.seed/3)%len(fields)]
 	}
+	var moved []string // the address field edited, as a path
+	var was any
+	address := w.addressField(spec)
 	for range chaosRounds {
 		r = w.reconcile(r)
 		w.mu.Lock()
@@ -925,6 +960,12 @@ func (w *world) run() string {
 		u := w.current()
 		switch p := w.rng.Float64(); {
 		case u == nil:
+		case p >= 0.9 && address != nil && moved == nil && u.GetDeletionTimestamp() == nil && hasID(u):
+			moved = address
+			was, _, _ = unstructured.NestedFieldCopy(u.Object, append([]string{"spec"}, moved...)...)
+			w.note("spec.%s is changed: the resource exists", strings.Join(moved, "."))
+			_ = unstructured.SetNestedField(u.Object, movedTo, append([]string{"spec"}, moved...)...)
+			must(w.raw.Update(ctx, u))
 		case p < 0.03 && u.GetDeletionTimestamp() == nil:
 			w.note("the object is deleted")
 			must(w.raw.Delete(ctx, u))
@@ -944,6 +985,10 @@ func (w *world) run() string {
 	}
 	w.late = nil
 	w.note("the faults stop")
+	if u := w.current(); moved != nil && u != nil && was != nil {
+		_ = unstructured.SetNestedField(u.Object, was, append([]string{"spec"}, moved...)...)
+		must(w.raw.Update(ctx, u))
+	}
 	w.mu.Unlock()
 	for range calmRounds {
 		r = w.reconcile(r)

@@ -213,6 +213,9 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return r.waitForRef(ctx, obj, w)
 	}
+	if ctx, err = r.useAddress(ctx, obj, spec); err != nil {
+		return r.fail(ctx, obj, "InvalidSpec", err, nil)
+	}
 	api, err := r.apiClient(ctx, obj, spec)
 	if err != nil {
 		return r.fail(ctx, obj, "ConnectionError", err, nil)
@@ -1898,6 +1901,9 @@ func (r *Reconciler) writeApplied(ctx context.Context, obj *unstructured.Unstruc
 	}
 	status["observedGeneration"] = obj.GetGeneration()
 	status["conditions"] = []any{cond}
+	if a := addressFrom(ctx); a != nil {
+		a.read = true
+	}
 	return r.writeStatus(ctx, obj, status)
 }
 
@@ -2007,6 +2013,7 @@ func (r *Reconciler) protected(ctx context.Context, obj *unstructured.Unstructur
 // taken out here (hide), and a condition whose status is unchanged keeps its
 // lastTransitionTime.
 func (r *Reconciler) writeStatus(ctx context.Context, obj *unstructured.Unstructured, status map[string]any) error {
+	addressFrom(ctx).record(obj, status)
 	_, herr := r.hide(ctx, obj, status)
 	storedFrom(ctx).keepTransitions(status)
 	if err := unstructured.SetNestedField(obj.Object, status, "status"); err != nil {
@@ -2055,7 +2062,14 @@ func (r *Reconciler) readRecheck(ctx context.Context, api *rest.Client, path str
 }
 
 // read GETs a resource; with Read.Find it lists and picks the element.
-func (r *Reconciler) read(ctx context.Context, api *rest.Client, path string, params map[string]string) (any, error) {
+func (r *Reconciler) read(ctx context.Context, api *rest.Client, path string, params map[string]string) (resp any, err error) {
+	defer func() {
+		// Read at the address: a status that keeps an ID keeps it too,
+		// whatever the rest of the sync does.
+		if a := addressFrom(ctx); a != nil && err == nil {
+			a.read = true
+		}
+	}()
 	op := r.Kind.Read
 	if op.GraphQL != nil {
 		return GraphQLRead(ctx, api, r.Kind, params)

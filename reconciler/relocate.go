@@ -354,6 +354,9 @@ func (r *Reconciler) observed(ctx context.Context, obj *unstructured.Unstructure
 		cond["message"] = StatusMessage(strings.TrimPrefix(fmt.Sprint(cond["message"])+"; "+note[0], "; "))
 	}
 	status["conditions"] = []any{cond}
+	if a := addressFrom(ctx); a != nil && obs != nil {
+		a.read = true
+	}
 	if err := r.writeStatus(ctx, obj, status); err != nil {
 		return ctrl.Result{}, err
 	}
