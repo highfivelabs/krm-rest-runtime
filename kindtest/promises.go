@@ -495,10 +495,11 @@ func (w *world) serve(rw http.ResponseWriter, req *http.Request) {
 	kinds := []string{"fail", "refuse", "crash-before"}
 	if write {
 		kinds = []string{"fail", "refuse", "lost", "late", "crash-before", "crash-after", "applied-fail"}
-		if creating && !w.upsert {
+		switch {
+		case creating && !w.upsert:
 			kinds = append(kinds, "stranger")
-		} else {
-			kinds = append(kinds, "applied-refuse")
+		case !creating && (req.Method != http.MethodPut || !w.noted()):
+			kinds = append(kinds, "applied-refuse") // never a create: a refusal says nothing was made
 		}
 	}
 	x := w.fault(kinds...)
