@@ -303,3 +303,55 @@ func TestARefusedReferenceKeepsTheLock(t *testing.T) {
 		t.Fatalf("sent %v", *sent)
 	}
 }
+
+// A create whose answer was lost keeps the address it was sent to, also
+// while it is being answered with adopt-id.
+func TestAnAnsweredCreateKeepsItsAddress(t *testing.T) {
+	for _, c2 := range []struct {
+		name             string
+		there, deleteNow bool
+	}{{"found", true, false}, {"not found", false, false}, {"deleted", true, true}} {
+		t.Run(c2.name, func(t *testing.T) {
+			var sent []string
+			_, srv := counting(t, func(w http.ResponseWriter, r *http.Request) {
+				sent = append(sent, r.Method+" "+r.URL.RequestURI()+" ")
+				switch {
+				case r.Method == "POST":
+					w.WriteHeader(http.StatusInternalServerError)
+				case r.Method == "GET" && !c2.there:
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					_, _ = io.WriteString(w, `{"id":"i1","name":"one"}`)
+				}
+			})
+			k, ctx := parented(), context.Background()
+			r, c, req := newTestReconciler(t, &k, srv.URL, map[string]any{"project": "p1", "zone": "z1", "name": "one"})
+			_, _ = r.Reconcile(ctx, req)
+			sent = nil
+			obj := objectOf(t, c, &k, req)
+			if err := unstructured.SetNestedField(obj.Object, "p2", "spec", "project"); err != nil {
+				t.Fatal(err)
+			}
+			obj.SetAnnotations(map[string]string{AnnCreating: obj.GetAnnotations()[AnnCreating], AnnAdoptID: "i1"})
+			if err := c.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			if c2.deleteNow {
+				if err := c.Delete(ctx, objectOf(t, c, &k, req)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _ = r.Reconcile(ctx, req)
+			if all := strings.Join(sent, "\n"); strings.Contains(all, "p2") || !strings.Contains(all, "/projects/p1/items/i1") {
+				t.Fatalf("sent %v", sent)
+			}
+			if c2.deleteNow {
+				return
+			}
+			got, _, _ := unstructured.NestedString(objectOf(t, c, &k, req).Object, "status", AddressStatus, "project")
+			if got != "p1" {
+				t.Fatalf("status.address.project %q after %v", got, sent)
+			}
+		})
+	}
+}

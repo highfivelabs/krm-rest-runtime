@@ -58,8 +58,7 @@ func (r *Reconciler) useAddress(ctx context.Context, obj *unstructured.Unstructu
 	a := &address{now: map[string]string{}}
 	a.recorded, _, _ = unstructured.NestedStringMap(obj.Object, "status", AddressStatus)
 	a.id, _, _ = unstructured.NestedString(obj.Object, "status", "id")
-	hash, _, _ := unstructured.NestedString(obj.Object, "status", "appliedHash")
-	if a.recorded == nil || a.id == "" && hash == "" && !createPending(obj) {
+	if a.recorded == nil || neverSynced(obj) {
 		// Nothing is known to exist, so the spec may still be corrected:
 		// a create that was never sent, or was refused, left this behind.
 		a.recorded = map[string]string{}
@@ -131,8 +130,11 @@ func typedLike(cur any, text string) any {
 }
 
 // record puts status.address, and what the spec changed, into a status that
-// is about to be written. The address is first taken when the calls have
-// matched a resource, and dropped when nothing is known to exist.
+// is about to be written. The address is first taken when a create is about
+// to be sent (sending) or when the calls have matched a resource. It is
+// dropped when nothing is known to exist: no ID, nothing applied and no
+// create noted (AnnCreating). A noted create keeps it also once adopt-id
+// answers it, as what it made is where it was sent.
 func (a *address) record(obj *unstructured.Unstructured, status map[string]any) {
 	if a == nil {
 		return
@@ -146,8 +148,9 @@ func (a *address) record(obj *unstructured.Unstructured, status map[string]any) 
 			}
 		}
 	}
+	_, noted := obj.GetAnnotations()[AnnCreating]
 	switch {
-	case id == "" && hash == "" && !createPending(obj):
+	case id == "" && hash == "" && !noted:
 		delete(status, AddressStatus)
 		clear(a.recorded)
 	case len(a.recorded) > 0:
