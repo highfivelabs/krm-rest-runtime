@@ -2996,7 +2996,8 @@ def address_fields(desc):
     params = desc.get("params") or []
     movable = {p["field"] for p in params if p.get("movable")}
     by_name = {p["name"] for p in params} | {(desc.get("id") or {}).get("param")}
-    out = {p["field"] for p in params}
+    out = {p["field"] for p in params
+           if not p.get("inBody") or desc.get("shape") == "assoc" or finds_by(desc, p)}
     if desc.get("shape") == "assoc":
         ops = []
     elif desc.get("unread"):
@@ -3011,6 +3012,35 @@ def address_fields(desc):
                 if "[]" not in ref and ref not in by_name:
                     out.update(ref.split("|"))
     return sorted(out - movable - {""})
+
+
+def finds_by(desc, p):
+    """Whether the object is found by body field p: Kind.findsBy, the same."""
+    names = {p["name"], p["field"]}
+    if ((desc.get("read") or {}).get("find") or {}).get("param") in names:
+        return True
+
+    def without_body(op):
+        return {k: v for k, v in (op or {}).items() if k not in ("body", "request")}
+
+    rest = {k: v for k, v in desc.items() if k not in ("params", "sample", "terraform")}
+    if "create" in rest:
+        rest["create"] = without_body(rest["create"])
+    if rest.get("delete") is not None and rest.get("update") is not None:
+        rest["delete"] = without_body(rest["delete"])
+
+    def strings(v):
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                yield from strings(k)
+                yield from strings(x)
+        elif isinstance(v, list):
+            for x in v:
+                yield from strings(x)
+
+    return any(names & set(ref.split("|")) for s in strings(rest) for ref in re.findall(r"\{\+?([^{}]+)\}", s))
 
 
 def address_rules(fields, spec_schema):

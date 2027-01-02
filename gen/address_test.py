@@ -26,6 +26,36 @@ class Address(unittest.TestCase):
         self.assertEqual(krmgen.address_fields(dict(KIND, sql={})), [])
         self.assertEqual(krmgen.address_fields(dict(KIND, shape="assoc")), ["project"])
 
+    def test_body_fields(self):
+        """descriptor/address_test.go holds the same cases."""
+        def base():
+            return {"shape": "upsert", "read": {"method": "GET", "path": "/zones/{zone}/hosts/{host}"},
+                    "update": {"method": "PUT", "path": "/zones/{zone}/hosts"},
+                    "delete": {"method": "PUT", "path": "/zones/{zone}/hosts",
+                               "body": {"host": "{host}", "cert": "{cert}", "enabled": None}},
+                    "params": [{"name": "zone", "field": "zone"}, {"name": "host", "field": "host", "inBody": True},
+                               {"name": "cert", "field": "cert", "inBody": True}]}
+
+        def path(op):
+            return lambda k: k[op].update(path=k[op]["path"] + "/{cert}")
+
+        for name, edit, cert in (
+                ("only written", lambda k: None, False),
+                ("only in the create's body", lambda k: k.update(delete={}, create={"body": {"c": "{cert}"}}), False),
+                ("the read's path", path("read"), True),
+                ("the delete's path", path("delete"), True),
+                ("a query", lambda k: k["read"].update(query={"c": "{cert}"}), True),
+                ("the read's body", lambda k: k["read"].update(body={"ids": ["{cert}"]}), True),
+                ("the update names it in its own body", lambda k: k["update"].update(body={"id": "{cert}"}), True),
+                ("the key the read matches", lambda k: k["read"].update(find={"field": "cert", "param": "cert"}), True),
+                ("the key the lookup matches",
+                 lambda k: k.update(id={"param": "id", "find": {"match": {"certificate": "{cert}"}}}), True),
+                ("a delete of a kind with no update", lambda k: k.pop("update"), True),
+                ("an association", lambda k: k.update(shape="assoc"), True)):
+            k = base()
+            edit(k)
+            self.assertEqual(krmgen.address_fields(k), ["cert", "host", "zone"] if cert else ["host", "zone"], name)
+
     def test_rules(self):
         c = crd({f: {"type": "string"} for f in ("project", "region", "zone")})
         krmgen.lock_addresses([KIND], [c])
