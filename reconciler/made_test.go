@@ -57,9 +57,10 @@ func TestDeleteNamesWhatWasMade(t *testing.T) {
 				k.Delete.Request = c.request
 			}
 			params := map[string]string{k.ID.Param: c.id}
-			body, unknown := asMade(k, params, c.spec, nil)
-			if c.refused != (len(unknown) > 0) {
-				t.Fatalf("unknown %v, refused wanted: %v", unknown, c.refused)
+			render := func(b map[string]any) any { return Request(k, k.Delete, deleteFields(k, params, b)) }
+			body, ok := asMade(k, params, c.spec, nil, render)
+			if c.refused == ok {
+				t.Fatalf("named %v, refused wanted: %v", ok, c.refused)
 			}
 			if got := deleteFields(k, params, body); !c.refused && !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("delete sends %#v, want %#v", got, c.want)
