@@ -5,7 +5,6 @@ package reconciler
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -196,18 +195,6 @@ func TestAnAddressFieldFirstSetLater(t *testing.T) {
 	if _, reason, message := ready(objectOf(t, c, &k, req)); reason != AddressChangedReason || !strings.Contains(message, "remove spec.zone") {
 		t.Fatalf("Ready %s %q", reason, message)
 	}
-}
-
-type failsUpdate struct {
-	client.Client
-	fail *bool
-}
-
-func (f failsUpdate) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
-	if *f.fail {
-		return errors.New("conflict")
-	}
-	return f.Client.Update(ctx, obj, opts...)
 }
 
 // An address recorded for a create that was never sent does not hold the
