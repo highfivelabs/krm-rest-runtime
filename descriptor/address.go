@@ -91,8 +91,13 @@ func (k *Kind) findsBy(p Param) bool {
 	if f := k.Read.Find; f != nil && (f.Param == p.Name || f.Param == p.Field) {
 		return true
 	}
+	// With no update, a delete that sends the spec, or carries the field,
+	// names it without a template.
+	if d := k.Delete; d != nil && k.Update == nil && (d.SendBody || slices.Contains(d.Carry, p.Field)) {
+		return true
+	}
 	c := *k
-	c.Params = nil
+	c.Params, c.Sample, c.Terraform = nil, nil, nil // not requests
 	if c.Create != nil {
 		op := *c.Create
 		op.Body, op.Request = nil, nil

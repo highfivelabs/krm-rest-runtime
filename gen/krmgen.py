@@ -3019,6 +3019,11 @@ def finds_by(desc, p):
     names = {p["name"], p["field"]}
     if ((desc.get("read") or {}).get("find") or {}).get("param") in names:
         return True
+    # With no update, a delete that sends the spec, or carries the field,
+    # names it without a template.
+    delete = desc.get("delete")
+    if delete and desc.get("update") is None and (delete.get("sendBody") or p["field"] in delete.get("carry", [])):
+        return True
 
     def without_body(op):
         return {k: v for k, v in (op or {}).items() if k not in ("body", "request")}

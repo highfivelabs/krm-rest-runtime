@@ -51,6 +51,11 @@ class Address(unittest.TestCase):
                 ("the key the lookup matches",
                  lambda k: k.update(id={"param": "id", "find": {"match": {"certificate": "{cert}"}}}), True),
                 ("a delete of a kind with no update", lambda k: k.pop("update"), True),
+                ("a delete of a kind with no update that sends the spec",
+                 lambda k: (k.pop("update"), k.update(delete={"sendBody": True})), True),
+                ("one that carries the field", lambda k: (k.pop("update"), k.update(delete={"carry": ["cert"]})), True),
+                ("only a sample and a Terraform name",
+                 lambda k: k.update(sample={"rule": "use {cert}"}, terraform=["{cert}"]), False),
                 ("an association", lambda k: k.update(shape="assoc"), True)):
             k = base()
             edit(k)

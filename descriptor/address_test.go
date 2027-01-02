@@ -37,6 +37,11 @@ func TestAddressFieldsOfBodyFields(t *testing.T) {
 			k.ID = &ID{Param: "id", Find: &Adopt{Match: map[string]string{"certificate": "{cert}"}}}
 		}, true},
 		{"a delete of a kind with no update", func(k *Kind) { k.Update = nil }, true},
+		{"a delete of a kind with no update that sends the spec", func(k *Kind) { k.Update, k.Delete.Body, k.Delete.SendBody = nil, nil, true }, true},
+		{"one that carries the field", func(k *Kind) { k.Update, k.Delete.Body, k.Delete.Carry = nil, nil, []string{"cert"} }, true},
+		{"only a sample and a Terraform name", func(k *Kind) {
+			k.Sample, k.Terraform = map[string]any{"rule": "use {cert}"}, []string{"{cert}"}
+		}, false},
 		{"an association", func(k *Kind) { k.Shape = Assoc }, true},
 	} {
 		k := base()
