@@ -518,7 +518,7 @@ func (w *world) serve(rw http.ResponseWriter, req *http.Request) {
 	}
 	// A create refused because another's resource has the name changes
 	// nothing, and is tried again for as long as it has it.
-	if write && !w.reads(req) && !(w.taken && w.creates(req)) {
+	if write && !w.reads(req) && (!w.taken || !w.creates(req)) {
 		w.writes++
 	}
 	switch x {
