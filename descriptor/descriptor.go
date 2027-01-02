@@ -443,6 +443,10 @@ func (k *Kind) FindIn(resp any, want string) (map[string]any, bool) {
 	for _, e := range list {
 		if k.Read.Find.Field == "" {
 			if _, isObj := e.(map[string]any); !isObj && e != nil && strings.EqualFold(Text(e), want) {
+				// A list of IDs: the ID is all a member says of itself.
+				if k.Shape == CRUD && k.Read.Find.Param != "" {
+					return map[string]any{k.Read.Find.Param: e}, true
+				}
 				return map[string]any{}, true
 			}
 			continue
@@ -617,6 +621,17 @@ func MatchTemplate(tmpl, s string) (map[string]string, bool) {
 
 // IsTemplate reports whether From composes the ID from the spec.
 func (id *ID) IsTemplate() bool { return strings.Contains(id.From, "{") }
+
+// CreateOverwrites says the kind's create is a write that replaces what is
+// at its ID: a PUT, or the same request as the update.
+func (k *Kind) CreateOverwrites() bool {
+	c, u := k.Create, k.Update
+	if c == nil || c.GraphQL != nil {
+		return false
+	}
+	return c.Method == "PUT" || u != nil && u.Method == c.Method &&
+		templateRE.ReplaceAllString(u.Path, "{}") == templateRE.ReplaceAllString(c.Path, "{}")
+}
 
 // Compose fills the From template from a body: {field} is the field's value
 // and {list[].sub} the sub field of each element of list, comma-separated

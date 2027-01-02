@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -483,6 +484,9 @@ func (r *Reconciler) sync(ctx context.Context, api *rest.Client, params map[stri
 	} else if err = r.noneFound(ctx, api, params, body); err != nil {
 		return nil, "", err
 	} else if k.Shape == descriptor.CRUD && params[k.ID.Param] == "" {
+		if err := r.notOverwriting(ctx, api, params, body); err != nil {
+			return nil, "", err
+		}
 		var resp any
 		in := intentFrom(ctx)
 		if k.Create.GraphQL != nil {
@@ -1378,7 +1382,7 @@ func (r *Reconciler) delete(ctx context.Context, api *rest.Client, params map[st
 	}
 	k.FillCurrent(prev, params) // {current.scope}: as the API last answered it
 	path, err := rest.Expand(k.Delete.Path, params)
-	if err != nil && strings.Contains(k.Delete.Path, "{current.") {
+	if err != nil && strings.Contains(k.Delete.Path, "{current.") || len(prev) == 0 && sendsCurrent(k.Delete) {
 		// Named by what the API answered (a k6 schedule by its own ID),
 		// which the status lacks: read it now.
 		readPath, rerr := rest.Expand(k.Read.Path, params)
@@ -1431,6 +1435,74 @@ func (r *Reconciler) delete(ctx context.Context, api *rest.Client, params map[st
 	return nil
 }
 
+// notOverwriting reads, before a create that would replace what is there
+// (Kind.CreateOverwrites), at the ID the spec gives it. Nothing is written
+// over what the object has no record of making: one that is there is left,
+// and adopt-id takes it over. Where a create of the object's is unresolved,
+// what is there may be what it made or another's, and a person says which.
+func (r *Reconciler) notOverwriting(ctx context.Context, api *rest.Client, params map[string]string, body map[string]any) error {
+	k := r.Kind
+	if !k.CreateOverwrites() || k.Rotate != nil || k.ID.Find != nil {
+		return nil
+	}
+	id, ok := specID(k, params, body)
+	if !ok {
+		return nil // the API names it: a create replaces nothing
+	}
+	p := maps.Clone(params)
+	p[k.ID.Param] = id
+	path, err := rest.Expand(k.Read.Path, p)
+	if err != nil {
+		return nil //nolint:nilerr // read by what only the create answers: nothing to look at
+	}
+	if _, err := r.read(ctx, api, path, p); errors.Is(err, rest.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("reading before create: %w", err)
+	}
+	if in := intentFrom(ctx); in != nil && createPending(in.obj) {
+		return r.unproven(id)
+	}
+	return fmt.Errorf("a %s exists already (%s), which this create would replace, and this object has no record of making it: set %s: %q to take it over",
+		k.Kind, id, AnnAdoptID, id)
+}
+
+// specID is the ID the spec and the path give a resource before it is made;
+// false where the API chooses it.
+func specID(k *descriptor.Kind, params map[string]string, body map[string]any) (string, bool) {
+	vals := maps.Clone(body)
+	if vals == nil {
+		vals = map[string]any{}
+	}
+	for _, p := range k.Params {
+		if _, ok := vals[p.Field]; !ok {
+			vals[p.Field] = params[p.Name]
+		}
+	}
+	if k.ID.IsTemplate() {
+		return k.ID.Compose(vals)
+	}
+	for _, f := range []string{k.ID.From, k.ID.Param} {
+		if v := descriptor.Dig(vals, f); v != nil && fmt.Sprint(v) != "" {
+			return k.ID.Part(IDString(v))
+		}
+	}
+	return "", false
+}
+
+// sendsCurrent says a header or query value of the call is of the resource
+// as the API has it ({current.*}).
+func sendsCurrent(op *descriptor.Op) bool {
+	for _, values := range []map[string]string{op.Headers, op.Query} {
+		for _, v := range values {
+			if strings.Contains(v, "{current.") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // DeleteBody is what a (non-assoc) kind's delete sends: the spec's body
 // where the delete sends it (Delete.SendBody: Grafana Asserts' thresholds),
 // else the delete's own fixed body (a delete that is a write: GitHub closes
@@ -1444,6 +1516,7 @@ func DeleteBody(k *descriptor.Kind, params map[string]string, specBody map[strin
 // nil for none.
 func DeleteFields(k *descriptor.Kind, params map[string]string, specBody map[string]any) map[string]any {
 	op := k.Delete
+	specBody = asMade(k, params, specBody)
 	var body map[string]any
 	switch {
 	case op.SendBody:
@@ -1457,6 +1530,27 @@ func DeleteFields(k *descriptor.Kind, params map[string]string, specBody map[str
 		body = RequestBody(op, specBody, params, nil)
 	}
 	return body
+}
+
+// asMade is the spec's body with the field that names the resource
+// (ID.From) holding the recorded ID: a delete names what was made, whatever
+// the spec says by then.
+func asMade(k *descriptor.Kind, params map[string]string, specBody map[string]any) map[string]any {
+	if k.ID == nil || k.ID.Match != "" {
+		return specBody
+	}
+	id := params[k.ID.Param]
+	was, ok := specBody[k.ID.From]
+	if id == "" || !ok || IDString(was) == id {
+		return specBody
+	}
+	out := maps.Clone(specBody)
+	if _, text := was.(string); text {
+		out[k.ID.From] = id
+	} else {
+		out[k.ID.From] = json.Number(id)
+	}
+	return out
 }
 
 // fillTemplates copies v with each string that holds templates filled

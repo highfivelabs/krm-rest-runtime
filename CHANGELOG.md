@@ -20,6 +20,27 @@ in the pull requests (#1 to #34).
 
 ## [Unreleased]
 
+### Changed
+
+- A kind whose create replaces what is at its ID (a `PUT`, or the same
+  request as its update) and whose ID the spec gives is read before it is
+  created. One that is there is left as it is, and the object says to take it
+  over with `krm.hfl.dev/adopt-id`; before this the create overwrote it. A
+  recording made before this lacks that read, so a replay of such a kind
+  needs re-recording.
+- `kindtest.Promises` plays more: a resource not the object's at the
+  object's own identity, a vendor whose create replaces
+  (`PROMISE_UPSERT=1` for every kind), and edits of the fields that name a
+  resource or end `_id`.
+
+### Fixed
+
+- A delete that names what it removes by a field of the spec sends the
+  recorded ID, not what the field says by then.
+- A delete whose header or query is of the current resource (`{current.*}`)
+  reads it first where nothing of it is recorded yet.
+- A member of a list of IDs taken over with `adopt-id` becomes Ready.
+
 ## [0.34.0] - 2027-01-01
 
 ### Removed
